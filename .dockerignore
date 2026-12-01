@@ -1,0 +1,17 @@
+.env
+.env.local
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.git/
+.gitignore
+logs/
+*.log
+agents.md
+tests/
+.vscode/
+.idea/
+ecosystem.config.js

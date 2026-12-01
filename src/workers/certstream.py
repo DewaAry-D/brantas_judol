@@ -1,0 +1,349 @@
+"""Stage 1: Listener Certificate Transparency (CT) Logs via Certstream (khusus Laptop 1)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+from typing import Any
+
+import certstream
+
+from src.config import Settings, settings as default_settings
+from src.db import Database
+from src.normalizer import normalize_url
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CERTSTREAM_URL = "wss://certstream.calidog.io/"
+BATCH_SIZE = 25
+FLUSH_INTERVAL_SECONDS = 3.0
+RECONNECT_DELAY_SECONDS = 5.0
+MAX_SEEN_CACHE = 20_000
+
+STRONG_KEYWORDS = (
+    "slotgacor",
+    "judol",
+    "judionline",
+    "maxwin",
+    "rtpslot",
+    "rtplive",
+    "pragmatic",
+    "pgsoft",
+    "sbobet",
+    "linkalternatif",
+    "pinjol",
+    "danakaget",
+    "dana-kaget",
+    "tarikdana",
+    "pinjamcepat",
+    "danacepat",
+    "caircepat",
+    "pay4d",
+    "bandartogel",
+    "bandarslot",
+    "situsslot",
+    "mahjongways",
+    "sabungayam",
+    "dewapoker",
+    "hokislot",
+    "cuanslot",
+    "bosslot",
+    "vipslot",
+    "toto4d",
+    "toto88",
+    "toto99",
+    "toto77",
+    "slot88",
+    "slot77",
+    "slot99",
+    "slot777",
+    "slot138",
+    "slot303",
+    "slot365",
+    "slot5000",
+    "zeus88",
+    "olympus88",
+    "bola88",
+    "raja88",
+    "mpo88",
+    "qq88",
+    "indo4d",
+    "situs4d",
+)
+
+MEDIUM_KEYWORDS = (
+    "slot",
+    "gacor",
+    "toto",
+    "togel",
+    "maxwin",
+    "rtp",
+    "zeus",
+    "olympus",
+    "mahjong",
+    "casino",
+    "poker",
+    "parlay",
+    "jackpot",
+    "scatter",
+    "pinjam",
+    "pinjaman",
+    "dana",
+    "undian",
+    "hadiah",
+    "klaim",
+    "bansos",
+    "subsidi",
+    "cuan",
+    "hoki",
+    "bandar",
+    "mpo",
+    "wede",
+    "bet",
+)
+
+NUMBER_SIGNALS = ("88", "77", "138", "303", "777", "888", "4d")
+
+CHEAP_TLDS = (
+    ".xyz",
+    ".vip",
+    ".sbs",
+    ".cfd",
+    ".top",
+    ".site",
+    ".online",
+    ".icu",
+    ".click",
+    ".buzz",
+    ".lat",
+    ".lol",
+    ".win",
+    ".bet",
+    ".casino",
+    ".cc",
+    ".my.id",
+    ".biz.id",
+    ".pw",
+)
+
+EXCLUDED_HOST_PREFIXES = ("cpanel.", "webmail.", "mail.", "autodiscover.")
+
+EXCLUDED_BASE_DOMAINS = (
+    "cloudfront.net",
+    "amazonaws.com",
+    "googleusercontent.com",
+    "azurewebsites.net",
+    "fastly.net",
+    "akamaized.net",
+    "github.io",
+    "cloudflare.net",
+    "wordpress.com",
+    "googleapis.com",
+    "apple.com",
+    "microsoft.com",
+    "google.com",
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "youtube.com",
+)
+
+_STRONG_RE = re.compile("|".join(re.escape(k) for k in STRONG_KEYWORDS))
+_MEDIUM_RE = re.compile("|".join(re.escape(k) for k in MEDIUM_KEYWORDS))
+_NUMBER_RE = re.compile("|".join(re.escape(k) for k in NUMBER_SIGNALS))
+
+
+def _is_excluded_infra_host(domain: str) -> bool:
+    if domain.startswith(EXCLUDED_HOST_PREFIXES):
+        return True
+    return any(domain == base or domain.endswith(f".{base}") for base in EXCLUDED_BASE_DOMAINS)
+
+
+def clean_cert_domain(raw_domain: str) -> str | None:
+    """Bersihkan wildcard '*.' dan tolak domain infrastruktur yang bukan target."""
+    if not isinstance(raw_domain, str):
+        return None
+
+    domain = raw_domain.strip().lower().rstrip(".")
+    if not domain or " " in domain:
+        return None
+
+    if domain.startswith("*."):
+        domain = domain[2:]
+
+    if "*" in domain or "." not in domain:
+        return None
+
+    if _is_excluded_infra_host(domain):
+        return None
+
+    if normalize_url(f"https://{domain}") is None:
+        return None
+
+    return domain
+
+
+def is_suspicious_domain(domain: str) -> bool:
+    """Saring domain baru dari CT Logs menggunakan filter kata kunci 2-lapis dan TLD target."""
+    cleaned = clean_cert_domain(domain)
+    if cleaned is None:
+        return False
+
+    if _STRONG_RE.search(cleaned):
+        return True
+
+    medium_hits = set(_MEDIUM_RE.findall(cleaned))
+    if not medium_hits:
+        return False
+
+    if any(cleaned.endswith(tld) for tld in CHEAP_TLDS):
+        return True
+
+    number_hits = set(_NUMBER_RE.findall(cleaned))
+    return len(medium_hits | number_hits) >= 2
+
+
+def extract_domains_from_message(message: dict[str, Any]) -> list[str]:
+    """Ekstrak URL https:// tervalidasi dari payload event certificate_update Certstream."""
+    if not isinstance(message, dict) or message.get("message_type") != "certificate_update":
+        return []
+
+    data = message.get("data") or {}
+    leaf_cert = data.get("leaf_cert") or {}
+    all_domains = leaf_cert.get("all_domains") or []
+
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw_domain in all_domains:
+        cleaned = clean_cert_domain(raw_domain)
+        if cleaned is None or not is_suspicious_domain(cleaned):
+            continue
+        candidate_url = f"https://{cleaned}"
+        normalized = normalize_url(candidate_url)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            urls.append(candidate_url)
+    return urls
+
+
+class CertstreamWorker:
+    """Worker Stage 1: dengarkan CT Logs di thread terpisah lalu batch-insert via asyncpg."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        db: Database | None = None,
+        certstream_url: str | None = None,
+    ) -> None:
+        self._settings = settings or default_settings
+        self._db = db or Database(self._settings)
+        self._certstream_url = certstream_url or os.getenv("CERTSTREAM_URL", DEFAULT_CERTSTREAM_URL)
+        self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=5000)
+        self._seen: OrderedDict[str, None] = OrderedDict()
+        self._stop_event = asyncio.Event()
+
+    def _enqueue_url(self, loop: asyncio.AbstractEventLoop, url: str) -> None:
+        normalized = normalize_url(url)
+        if normalized is None or normalized in self._seen:
+            return
+
+        self._seen[normalized] = None
+        if len(self._seen) > MAX_SEEN_CACHE:
+            self._seen.popitem(last=False)
+
+        if not self._queue.full():
+            self._queue.put_nowait(url)
+
+    def _listener_thread(self, loop: asyncio.AbstractEventLoop) -> None:
+        def on_message(message: dict[str, Any], context: Any) -> None:
+            if self._stop_event.is_set():
+                raise SystemExit(0)
+            urls = extract_domains_from_message(message)
+            for url in urls:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(self._enqueue_url, loop, url)
+
+        while not self._stop_event.is_set():
+            try:
+                logger.info("Menghubungkan ke Certstream: %s", self._certstream_url)
+                certstream.listen_for_events(on_message, url=self._certstream_url)
+            except SystemExit:
+                break
+            except Exception as exc:
+                if self._stop_event.is_set():
+                    break
+                logger.warning(
+                    "Koneksi Certstream terputus (%s). Reconnect dalam %.0fs...",
+                    exc,
+                    RECONNECT_DELAY_SECONDS,
+                )
+                time.sleep(RECONNECT_DELAY_SECONDS)
+
+    async def _flush_batch(self, batch: list[str]) -> None:
+        if not batch:
+            return
+        try:
+            inserted = await self._db.insert_urls(batch, source="certstream")
+            logger.info("[CERTSTREAM] Kandidat=%d | Baru masuk DB=%d", len(batch), inserted)
+        except Exception as exc:
+            logger.exception("[CERTSTREAM DB ERROR] Gagal insert batch (%d URL): %s", len(batch), exc)
+
+    async def run(self) -> None:
+        """Jalankan listener thread dan async batch writer hingga dihentikan."""
+        await self._db.connect()
+        loop = asyncio.get_running_loop()
+        thread = threading.Thread(
+            target=self._listener_thread,
+            args=(loop,),
+            name="certstream-listener",
+            daemon=True,
+        )
+        thread.start()
+        logger.info("CertstreamWorker aktif (worker_id=%s)", self._settings.worker_id)
+
+        batch: list[str] = []
+        last_flush = time.monotonic()
+
+        try:
+            while not self._stop_event.is_set():
+                timeout = max(0.2, FLUSH_INTERVAL_SECONDS - (time.monotonic() - last_flush))
+                try:
+                    url = await asyncio.wait_for(self._queue.get(), timeout=timeout)
+                    batch.append(url)
+                except TimeoutError:
+                    pass
+
+                now = time.monotonic()
+                if batch and (len(batch) >= BATCH_SIZE or (now - last_flush) >= FLUSH_INTERVAL_SECONDS):
+                    await self._flush_batch(batch)
+                    batch.clear()
+                    last_flush = now
+        finally:
+            self._stop_event.set()
+            while not self._queue.empty():
+                batch.append(self._queue.get_nowait())
+            await self._flush_batch(batch)
+            await self._db.close()
+            logger.info("CertstreamWorker berhenti dengan rapi.")
+
+
+def main() -> None:
+    """Entrypoint CLI: python -m src.workers.certstream."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    worker = CertstreamWorker()
+    try:
+        asyncio.run(worker.run())
+    except KeyboardInterrupt:
+        logger.info("Dihentikan oleh pengguna (KeyboardInterrupt).")
+
+
+if __name__ == "__main__":
+    main()

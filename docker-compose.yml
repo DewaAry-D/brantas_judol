@@ -1,0 +1,50 @@
+# Opsi B (Docker): Konfigurasi Runner 24 Jam dengan --profile untuk 4 Laptop.
+#
+# Perintah per laptop (pastikan .env lokal sudah diisi):
+# - Laptop 1: docker compose --profile certstream --profile dork --profile judge --profile dashboard up -d --build
+# - Laptop 2: docker compose --profile dork --profile judge --profile snowball --profile dashboard up -d --build
+# - Laptop 3: docker compose --profile dork --profile judge --profile snowball --profile dashboard up -d --build
+# - Laptop 4: docker compose --profile dork --profile judge --profile dashboard up -d --build
+
+x-worker-base: &worker-base
+  build: .
+  image: imphnen-anti-judol:latest
+  env_file:
+    - .env
+  environment:
+    - PYTHONUNBUFFERED=1
+  restart: unless-stopped
+  mem_limit: 512m
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  certstream:
+    <<: *worker-base
+    profiles: ["certstream"]
+    command: ["python", "-m", "src.workers.certstream"]
+
+  dork:
+    <<: *worker-base
+    profiles: ["dork"]
+    command: ["python", "-m", "src.workers.dorker"]
+
+  snowball:
+    <<: *worker-base
+    profiles: ["snowball"]
+    command: ["python", "-m", "src.workers.snowball"]
+
+  judge:
+    <<: *worker-base
+    profiles: ["judge"]
+    command: ["python", "-m", "src.workers.judge"]
+
+  dashboard:
+    <<: *worker-base
+    profiles: ["dashboard"]
+    command: ["python", "-m", "src.dashboard.app"]
+    ports:
+      - "${DASHBOARD_PORT:-8000}:${DASHBOARD_PORT:-8000}"

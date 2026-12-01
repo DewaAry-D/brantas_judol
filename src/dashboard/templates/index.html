@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IMPHNEN Anti-Judol — Mini Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-alt: #0b1220;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --indigo: #818cf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px 16px 40px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 18px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.25rem;
+    }
+    .subtitle {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      font-size: 0.78rem;
+      font-weight: 600;
+      margin-left: 6px;
+    }
+    .header-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    input, select, textarea, button {
+      font: inherit;
+    }
+    input[type="text"], select {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 0.9rem;
+    }
+    .btn {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: opacity 0.15s ease;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .btn-primary { background: var(--accent); color: #082f49; }
+    .btn-success { background: var(--green); color: #052e16; }
+    .btn-warn { background: var(--amber); color: #451a03; }
+    .btn-ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .kpi-value {
+      font-size: 1.6rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+    .c-green { color: var(--green); }
+    .c-accent { color: var(--accent); }
+    .c-amber { color: var(--amber); }
+    .c-red { color: var(--red); }
+    .c-indigo { color: var(--indigo); }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 18px;
+    }
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 1.05rem;
+    }
+    .actions-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    textarea.copy-box {
+      width: 100%;
+      min-height: 170px;
+      background: var(--panel-alt);
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88rem;
+      resize: vertical;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.87rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      word-break: break-word;
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+    }
+    .toast {
+      margin-left: auto;
+      font-size: 0.86rem;
+      color: var(--green);
+      min-height: 20px;
+    }
+    .muted { color: var(--muted); font-size: 0.84rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>IMPHNEN Anti-Judol Dashboard <span class="badge">{{ worker_id }}</span></h1>
+        <div class="subtitle">
+          Queue UI Anti-Bentrok (`SKIP LOCKED`) &bull;
+          <span id="last-updated">Memuat statistik...</span>
+        </div>
+      </div>
+      <div class="header-controls">
+        <label class="muted" for="claimer-input">Petugas:</label>
+        <input id="claimer-input" type="text" value="{{ worker_id }}" placeholder="Nama petugas / laptop">
+        <label class="muted">
+          <input id="auto-refresh" type="checkbox" checked> Auto-refresh 5d
+        </label>
+        <a class="btn btn-ghost" href="https://imphnen.dev/hackaton-anti-judol" target="_blank" rel="noopener">Form IMPHNEN</a>
+        <a class="btn btn-ghost" href="/api/export/writeup?format=markdown">Export Write-Up (MD)</a>
+        <a class="btn btn-ghost" href="/api/export/writeup?format=json" target="_blank">JSON</a>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-label">Ready To Submit</div><div class="kpi-value c-green" id="kpi-ready">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Submitted</div><div class="kpi-value c-accent" id="kpi-submitted">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Claimed Aktif</div><div class="kpi-value c-amber" id="kpi-claimed">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Antrean NEW</div><div class="kpi-value c-indigo" id="kpi-new">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Processing</div><div class="kpi-value" id="kpi-processing">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Needs Review</div><div class="kpi-value c-amber" id="kpi-review">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Dead / Rejected</div><div class="kpi-value c-red" id="kpi-rejected">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Submit 1 Jam</div><div class="kpi-value c-green" id="kpi-1h">0</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total URL Unik</div><div class="kpi-value" id="kpi-total">0</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Bulk Submit Helper (Maks. 20 Link / Jeda 3 Detik)</h2>
+        <span class="muted" id="cooldown-status">Siap klaim batch</span>
+      </div>
+      <div class="actions-row">
+        <label class="muted" for="batch-limit">Jumlah:</label>
+        <select id="batch-limit">
+          <option value="20" selected>20 Link</option>
+          <option value="10">10 Link</option>
+          <option value="5">5 Link</option>
+        </select>
+        <button class="btn btn-primary" id="btn-claim">Ambil &amp; Copy 20 Link</button>
+        <button class="btn btn-ghost" id="btn-recopy">Copy Ulang</button>
+        <button class="btn btn-success" id="btn-submit" disabled>Tandai Selesai (SUBMITTED)</button>
+        <button class="btn btn-warn" id="btn-release" disabled>Kembalikan ke Antrean</button>
+        <span class="toast" id="toast-msg"></span>
+      </div>
+      <textarea id="copy-box" class="copy-box" readonly placeholder="Klik 'Ambil & Copy 20 Link' untuk mengunci batch dari antrean READY_TO_SUBMIT..."></textarea>
+
+      <div style="margin-top: 14px; overflow-x: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>URL Siap Submit</th>
+              <th>Kategori AI</th>
+              <th>Confidence</th>
+              <th>Sumber</th>
+            </tr>
+          </thead>
+          <tbody id="claimed-tbody">
+            <tr><td colspan="5" class="muted">Belum ada batch CLAIMED aktif untuk petugas ini.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <section class="panel">
+        <div class="panel-head"><h2>Kontribusi per Worker / Petugas</h2></div>
+        <div style="overflow-x: auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Worker / Petugas</th>
+                <th>Total</th>
+                <th>Ready</th>
+                <th>Claimed</th>
+                <th>Submitted</th>
+                <th>Rejected</th>
+              </tr>
+            </thead>
+            <tbody id="workers-tbody">
+              <tr><td colspan="6" class="muted">Memuat...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Sumber Penemuan &amp; Kategori AI</h2></div>
+        <div class="grid-2">
+          <table>
+            <thead><tr><th>Sumber</th><th>Jumlah</th></tr></thead>
+            <tbody id="sources-tbody"><tr><td colspan="2" class="muted">Memuat...</td></tr></tbody>
+          </table>
+          <table>
+            <thead><tr><th>Kategori AI</th><th>Jumlah</th></tr></thead>
+            <tbody id="categories-tbody"><tr><td colspan="2" class="muted">Memuat...</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const claimerInput = document.getElementById("claimer-input");
+    const batchLimit = document.getElementById("batch-limit");
+    const btnClaim = document.getElementById("btn-claim");
+    const btnRecopy = document.getElementById("btn-recopy");
+    const btnSubmit = document.getElementById("btn-submit");
+    const btnRelease = document.getElementById("btn-release");
+    const copyBox = document.getElementById("copy-box");
+    const toastMsg = document.getElementById("toast-msg");
+    const cooldownStatus = document.getElementById("cooldown-status");
+    const autoRefresh = document.getElementById("auto-refresh");
+
+    let activeIds = [];
+    let cooldownTimer = null;
+
+    const savedClaimer = localStorage.getItem("imphnen_claimer");
+    if (savedClaimer) {
+      claimerInput.value = savedClaimer;
+    }
+    claimerInput.addEventListener("change", () => {
+      localStorage.setItem("imphnen_claimer", getClaimer());
+      loadClaimed();
+    });
+
+    function getClaimer() {
+      return (claimerInput.value || "{{ worker_id }}").trim() || "{{ worker_id }}";
+    }
+
+    function showToast(msg, isError = false) {
+      toastMsg.style.color = isError ? "var(--red)" : "var(--green)";
+      toastMsg.textContent = msg;
+    }
+
+    async function copyToClipboard(text) {
+      if (!text) return false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (_) {}
+      copyBox.focus();
+      copyBox.select();
+      try {
+        return document.execCommand("copy");
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function startCooldown(seconds = 3) {
+      if (cooldownTimer) clearInterval(cooldownTimer);
+      let left = seconds;
+      cooldownStatus.textContent = `Jeda aman submit: ${left}d`;
+      cooldownTimer = setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          clearInterval(cooldownTimer);
+          cooldownTimer = null;
+          cooldownStatus.textContent = "Siap klaim batch berikutnya";
+        } else {
+          cooldownStatus.textContent = `Jeda aman submit: ${left}d`;
+        }
+      }, 1000);
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = String(text ?? "");
+      return div.innerHTML;
+    }
+
+    function renderClaimed(items, copyText) {
+      activeIds = items.map((item) => item.id);
+      copyBox.value = copyText || "";
+      const hasItems = activeIds.length > 0;
+      btnSubmit.disabled = !hasItems;
+      btnRelease.disabled = !hasItems;
+
+      const tbody = document.getElementById("claimed-tbody");
+      if (!hasItems) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted">Belum ada batch CLAIMED aktif untuk petugas ini.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map((item) => `
+        <tr>
+          <td>#${item.id}</td>
+          <td><code>${escapeHtml(item.submit_url)}</code></td>
+          <td>${escapeHtml(item.ai_category || "-")}</td>
+          <td>${item.ai_confidence != null ? Number(item.ai_confidence).toFixed(2) : "-"}</td>
+          <td>${escapeHtml(item.source)}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function loadStats() {
+      try {
+        const res = await fetch("/api/stats");
+        if (!res.ok) return;
+        const data = await res.json();
+        const s = data.by_status || {};
+        document.getElementById("kpi-ready").textContent = s.READY_TO_SUBMIT || 0;
+        document.getElementById("kpi-submitted").textContent = s.SUBMITTED || 0;
+        document.getElementById("kpi-claimed").textContent = s.CLAIMED || 0;
+        document.getElementById("kpi-new").textContent = s.NEW || 0;
+        document.getElementById("kpi-processing").textContent = s.PROCESSING || 0;
+        document.getElementById("kpi-review").textContent = s.NEEDS_REVIEW || 0;
+        document.getElementById("kpi-rejected").textContent =
+          (s.DEAD || 0) + (s.REJECTED_PREFILTER || 0) + (s.REJECTED_AI || 0);
+        document.getElementById("kpi-1h").textContent = data.submitted_last_hour || 0;
+        document.getElementById("kpi-total").textContent = data.total || 0;
+
+        const workersBody = document.getElementById("workers-tbody");
+        const workers = data.by_worker || [];
+        workersBody.innerHTML = workers.length
+          ? workers.map((w) => `
+              <tr>
+                <td><strong>${escapeHtml(w.worker)}</strong></td>
+                <td>${w.total}</td>
+                <td>${w.ready_to_submit}</td>
+                <td>${w.claimed}</td>
+                <td>${w.submitted}</td>
+                <td>${w.rejected}</td>
+              </tr>
+            `).join("")
+          : '<tr><td colspan="6" class="muted">Belum ada data worker.</td></tr>';
+
+        const sourcesEntries = Object.entries(data.by_source || {});
+        document.getElementById("sources-tbody").innerHTML = sourcesEntries.length
+          ? sourcesEntries.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${v}</td></tr>`).join("")
+          : '<tr><td colspan="2" class="muted">Belum ada data.</td></tr>';
+
+        const catEntries = Object.entries(data.by_category || {});
+        document.getElementById("categories-tbody").innerHTML = catEntries.length
+          ? catEntries.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${v}</td></tr>`).join("")
+          : '<tr><td colspan="2" class="muted">Belum ada data.</td></tr>';
+
+        document.getElementById("last-updated").textContent =
+          "Update: " + new Date().toLocaleTimeString("id-ID");
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    async function loadClaimed() {
+      const claimer = encodeURIComponent(getClaimer());
+      const res = await fetch(`/api/claimed?claimer=${claimer}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      renderClaimed(data.items || [], data.copy_text || "");
+    }
+
+    btnClaim.addEventListener("click", async () => {
+      const claimer = getClaimer();
+      const limit = Number(batchLimit.value || 20);
+      localStorage.setItem("imphnen_claimer", claimer);
+      btnClaim.disabled = true;
+      try {
+        const res = await fetch("/api/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ claimer, limit }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.detail || "Gagal mengklaim batch", true);
+          return;
+        }
+        renderClaimed(data.items || [], data.copy_text || "");
+        if ((data.count || 0) === 0) {
+          showToast("Stok READY_TO_SUBMIT kosong.", true);
+        } else {
+          const copied = await copyToClipboard(data.copy_text || "");
+          showToast(
+            copied
+              ? `${data.count} link dikunci & tersalin ke clipboard!`
+              : `${data.count} link dikunci (klik Copy Ulang jika clipboard diblokir).`
+          );
+          startCooldown(3);
+        }
+        await loadStats();
+      } finally {
+        btnClaim.disabled = false;
+      }
+    });
+
+    btnRecopy.addEventListener("click", async () => {
+      if (!copyBox.value) {
+        showToast("Tidak ada link untuk disalin.", true);
+        return;
+      }
+      const copied = await copyToClipboard(copyBox.value);
+      showToast(copied ? "Link tersalin ke clipboard!" : "Gagal menyalin otomatis.", !copied);
+    });
+
+    btnSubmit.addEventListener("click", async () => {
+      if (!activeIds.length) return;
+      const res = await fetch("/api/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url_ids: activeIds, claimer: getClaimer() }),
+      });
+      const data = await res.json();
+      showToast(`${data.submitted_count || 0} link ditandai SUBMITTED.`);
+      await loadClaimed();
+      await loadStats();
+    });
+
+    btnRelease.addEventListener("click", async () => {
+      if (!activeIds.length) return;
+      const res = await fetch("/api/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url_ids: activeIds, claimer: getClaimer() }),
+      });
+      const data = await res.json();
+      showToast(`${data.released_count || 0} link dikembalikan ke antrean.`);
+      await loadClaimed();
+      await loadStats();
+    });
+
+    setInterval(() => {
+      if (autoRefresh.checked) {
+        loadStats();
+      }
+    }, 5000);
+
+    loadStats();
+    loadClaimed();
+  </script>
+</body>
+</html>
