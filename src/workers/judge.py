@@ -37,6 +37,13 @@ MAX_HTML_BYTES = 512 * 1024
 MAX_BODY_CHARS = 1800
 POLL_INTERVAL_SECONDS = 3.0
 STALE_RECOVERY_INTERVAL_SECONDS = 120.0
+DEEPSEEK_MAX_TOKENS = 450
+AI_PARSE_MAX_ATTEMPTS = 3
+
+try:
+    from curl_cffi.requests import AsyncSession as CurlAsyncSession
+except ImportError:  # pragma: no cover
+    CurlAsyncSession = None  # type: ignore[assignment]
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -100,20 +107,15 @@ PARKED_TEXT_SIGNATURES = (
 ALLOWED_CONTENT_TYPE_TOKENS = ("html", "xhtml", "xml", "text/plain")
 NOISE_TAGS = ("script", "style", "noscript", "svg", "iframe", "canvas", "template")
 
-DEEPSEEK_SYSTEM_PROMPT = """Kamu adalah analis keamanan siber untuk kompetisi pemberantasan web ilegal di Indonesia (IMPHNEN).
-Tugasmu menilai apakah suatu halaman web termasuk situs ilegal aktif di Indonesia:
-- judol: perjudian online, slot gacor, togel, casino, sportsbook, sabung ayam, link alternatif judi.
-- pinjol: pinjaman online ilegal tanpa izin resmi OJK / penipuan pinjaman cepat cair.
-- phishing: penipuan digital, situs tiruan bank/e-wallet/pemerintah, dana kaget palsu, undian palsu, pencurian kredensial.
-- defacement: halaman situs resmi/legal yang diretas atau disusupi halaman promosi judol/slot/togel.
-- other_illegal: aktivitas ilegal aktif lainnya (misal jual beli data ilegal/scam berat).
-- safe: situs normal/legal (berita, blog pribadi, toko online sah, portal pemerintah, halaman parkir/blokir).
+DEEPSEEK_SYSTEM_PROMPT = """Kamu adalah analis keamanan siber untuk kompetisi pemberantasan situs ilegal Indonesia (IMPHNEN).
+Tugas: Tentukan apakah halaman web berikut merupakan situs JUDI ONLINE (judol), PINJOL ILEGAL, PHISHING, DEFACEMENT judol, atau PENIPUAN KEUANGAN (scam).
+Abaikan (set is_illegal=false dan category="safe") untuk situs berita, forum umum, marketplace sah, dan situs konten dewasa/pornografi biasa tanpa unsur judol/pinjol/penipuan.
 
 Aturan ketat:
-1. Balas HANYA dengan satu objek JSON valid tanpa teks tambahan atau markdown.
+1. Balas HANYA dengan satu objek JSON valid tanpa markdown atau teks tambahan.
 2. Format wajib:
-{"is_illegal": true/false, "category": "judol|pinjol|phishing|defacement|other_illegal|safe", "confidence": 0.0-1.0, "reason": "penjelasan singkat <= 160 karakter"}
-3. Jika konten hanya berita edukasi/laporan tentang judol atau pinjol (bukan menawarkan layanan ilegal), set is_illegal=false dan category="safe"."""
+{"is_illegal": true/false, "category": "judol|pinjol|phishing|defacement|scam|safe", "confidence": 0.0-1.0, "reason": "maksimal 12 kata tanpa tanda kutip ganda"}
+3. Field reason wajib singkat (maksimal 12 kata) dan DILARANG mengandung tanda kutip ganda (")."""
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -218,6 +220,14 @@ def evaluate_http_response(
             reason=f"HTTP {http_status}",
         )
 
+    if http_status == 403:
+        return PrefilterResult(
+            passed=False,
+            status=STATUS_NEEDS_REVIEW,
+            http_status=http_status,
+            reason="HTTP 403 (perlu cek manual QA)",
+        )
+
     if http_status >= 400:
         return PrefilterResult(
             passed=False,
@@ -291,8 +301,33 @@ def evaluate_http_response(
     )
 
 
+async def _fetch_with_curl_cffi(url: str) -> tuple[int, str, str, str] | None:
+    """Fallback HTTP via curl_cffi impersonate Chrome saat httpx terkena HTTP 403."""
+    if CurlAsyncSession is None:
+        return None
+    try:
+        async with CurlAsyncSession(impersonate="chrome") as session:
+            resp = await session.get(
+                url,
+                timeout=HTTP_TIMEOUT_SECONDS,
+                allow_redirects=True,
+                max_redirects=5,
+            )
+            content_type = ""
+            if resp.headers:
+                content_type = str(resp.headers.get("content-type", "") or resp.headers.get("Content-Type", ""))
+            raw_bytes = resp.content[:MAX_HTML_BYTES] if isinstance(resp.content, (bytes, bytearray)) else b""
+            encoding = getattr(resp, "encoding", None) or "utf-8"
+            html = raw_bytes.decode(encoding, errors="replace")
+            return int(resp.status_code), str(resp.url), content_type, html
+    except Exception as exc:
+        logger.debug("[CURL_CFFI FALLBACK ERROR] %s: %s", url, exc)
+        return None
+
+
 async def fetch_and_prefilter(client: httpx.AsyncClient, url: str) -> PrefilterResult:
-    """Ambil halaman via httpx streaming (anti-OOM) lalu jalankan Pre-Filter deterministik."""
+    """Ambil halaman via httpx streaming (anti-OOM), dengan fallback curl_cffi untuk HTTP 403."""
+    retry_with_curl = False
     try:
         async with client.stream("GET", url, follow_redirects=True) as response:
             http_status = response.status_code
@@ -307,40 +342,70 @@ async def fetch_and_prefilter(client: httpx.AsyncClient, url: str) -> PrefilterR
                     http_status=http_status,
                     reason=f"HTTP {http_status}",
                 )
-            if http_status >= 400:
+
+            if http_status == 403:
+                isp_url_hit = _find_matching_signature(final_url, ISP_BLOCK_URL_SIGNATURES)
+                if isp_url_hit:
+                    return PrefilterResult(
+                        passed=False,
+                        status=STATUS_REJECTED_PREFILTER,
+                        http_status=http_status,
+                        reason=f"ISP block redirect: {isp_url_hit}",
+                    )
+                retry_with_curl = True
+            elif http_status >= 400:
                 return PrefilterResult(
                     passed=False,
                     status=STATUS_REJECTED_PREFILTER,
                     http_status=http_status,
                     reason=f"HTTP {http_status}",
                 )
+            else:
+                ct_lower = content_type.lower().strip()
+                if ct_lower and not any(token in ct_lower for token in ALLOWED_CONTENT_TYPE_TOKENS):
+                    return PrefilterResult(
+                        passed=False,
+                        status=STATUS_REJECTED_PREFILTER,
+                        http_status=http_status,
+                        reason=f"Unsupported content-type: {ct_lower[:80]}",
+                    )
 
-            ct_lower = content_type.lower().strip()
-            if ct_lower and not any(token in ct_lower for token in ALLOWED_CONTENT_TYPE_TOKENS):
-                return PrefilterResult(
-                    passed=False,
-                    status=STATUS_REJECTED_PREFILTER,
-                    http_status=http_status,
-                    reason=f"Unsupported content-type: {ct_lower[:80]}",
+                chunks: list[bytes] = []
+                total_bytes = 0
+                async for chunk in response.aiter_bytes():
+                    if not chunk:
+                        continue
+                    remaining = MAX_HTML_BYTES - total_bytes
+                    if remaining <= 0:
+                        break
+                    if len(chunk) > remaining:
+                        chunks.append(chunk[:remaining])
+                        break
+                    chunks.append(chunk)
+                    total_bytes += len(chunk)
+
+                raw_bytes = b"".join(chunks)
+                encoding = response.encoding or "utf-8"
+                html = raw_bytes.decode(encoding, errors="replace")
+
+        if retry_with_curl:
+            fallback = await _fetch_with_curl_cffi(url)
+            if fallback is not None:
+                fb_status, fb_url, fb_ct, fb_html = fallback
+                if fb_status < 400:
+                    logger.info("[CURL_CFFI BYPASS 403] %s -> HTTP %d", url, fb_status)
+                return evaluate_http_response(
+                    http_status=fb_status,
+                    final_url=fb_url,
+                    content_type=fb_ct,
+                    html=fb_html,
                 )
-
-            chunks: list[bytes] = []
-            total_bytes = 0
-            async for chunk in response.aiter_bytes():
-                if not chunk:
-                    continue
-                remaining = MAX_HTML_BYTES - total_bytes
-                if remaining <= 0:
-                    break
-                if len(chunk) > remaining:
-                    chunks.append(chunk[:remaining])
-                    break
-                chunks.append(chunk)
-                total_bytes += len(chunk)
-
-            raw_bytes = b"".join(chunks)
-            encoding = response.encoding or "utf-8"
-            html = raw_bytes.decode(encoding, errors="replace")
+            return PrefilterResult(
+                passed=False,
+                status=STATUS_NEEDS_REVIEW,
+                http_status=403,
+                reason="HTTP 403 (perlu cek manual QA)",
+            )
 
         return evaluate_http_response(
             http_status=http_status,
@@ -408,7 +473,10 @@ def parse_ai_verdict(raw_text: str) -> AIVerdict:
         category = default_category
 
     raw_reason = payload.get("reason") or ""
-    reason = _clean_text(str(raw_reason))[:200] or ("Terindikasi ilegal" if is_illegal else "Aman")
+    reason = (
+        _clean_text(str(raw_reason).replace('"', ""))[:200]
+        or ("Terindikasi ilegal" if is_illegal else "Aman")
+    )
 
     return AIVerdict(
         is_illegal=is_illegal,
@@ -438,6 +506,34 @@ def _build_user_prompt(raw_url: str, content: PageContent) -> str:
     )
 
 
+async def _create_completion_text(
+    client: openai.AsyncOpenAI,
+    model: str,
+    messages: list[dict[str, str]],
+) -> str:
+    try:
+        response = await client.chat.completions.create(
+            model=model,
+            messages=messages,  # type: ignore[arg-type]
+            temperature=0.0,
+            max_tokens=DEEPSEEK_MAX_TOKENS,
+            response_format={"type": "json_object"},
+        )
+    except openai.BadRequestError as exc:
+        if "response_format" not in str(exc).lower():
+            raise
+        response = await client.chat.completions.create(
+            model=model,
+            messages=messages,  # type: ignore[arg-type]
+            temperature=0.0,
+            max_tokens=DEEPSEEK_MAX_TOKENS,
+        )
+
+    if not response.choices:
+        return ""
+    return response.choices[0].message.content or ""
+
+
 @retry(
     retry=retry_if_exception_type(
         (
@@ -457,32 +553,31 @@ async def classify_with_deepseek(
     raw_url: str,
     content: PageContent,
 ) -> AIVerdict:
-    """Klasifikasikan konten halaman menggunakan DeepSeek Uncensored dengan backoff HTTP 429."""
+    """Klasifikasikan konten halaman menggunakan DeepSeek Uncensored dengan backoff & retry parse."""
     messages: list[dict[str, str]] = [
         {"role": "system", "content": DEEPSEEK_SYSTEM_PROMPT},
         {"role": "user", "content": _build_user_prompt(raw_url, content)},
     ]
 
-    try:
-        response = await client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0.0,
-            max_tokens=220,
-            response_format={"type": "json_object"},
-        )
-    except openai.BadRequestError as exc:
-        if "response_format" not in str(exc).lower():
-            raise
-        response = await client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0.0,
-            max_tokens=220,
-        )
+    last_parse_err: ValueError | None = None
+    for attempt in range(1, AI_PARSE_MAX_ATTEMPTS + 1):
+        raw_text = await _create_completion_text(client=client, model=model, messages=messages)
+        try:
+            return parse_ai_verdict(raw_text)
+        except ValueError as exc:
+            last_parse_err = exc
+            if attempt < AI_PARSE_MAX_ATTEMPTS:
+                logger.warning(
+                    "[AI RETRY PARSE %d/%d] %s: %s",
+                    attempt,
+                    AI_PARSE_MAX_ATTEMPTS - 1,
+                    raw_url,
+                    exc,
+                )
+                await asyncio.sleep(0.5)
 
-    raw_text = response.choices[0].message.content or ""
-    return parse_ai_verdict(raw_text)
+    assert last_parse_err is not None
+    raise last_parse_err
 
 
 class JudgeWorker:

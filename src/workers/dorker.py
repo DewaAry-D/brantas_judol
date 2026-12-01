@@ -19,8 +19,10 @@ from src.normalizer import extract_domain, normalize_url
 
 logger = logging.getLogger(__name__)
 
-CYCLE_COOLDOWN_SECONDS = 60.0
+CYCLE_COOLDOWN_SECONDS = 600.0
 HTTP_TIMEOUT_SECONDS = 15.0
+BING_PAGE_OFFSETS = (1, 11, 21)
+BING_NEGATIVE_OPERATORS = "-site:zhihu.com -site:microsoft.com"
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -44,6 +46,22 @@ DORK_QUERIES: dict[str, list[str]] = {
         '"mahjong ways" "scatter hitam" "daftar slot"',
         '"bandar togel" "hadiah 4d terbesar" "login"',
         '"sbobet" "link alternatif resmi" "daftar"',
+        '"depo 10k" "slot gacor" "bonus new member"',
+        '"rtp slot tertinggi" "hari ini" "daftar"',
+        '"slot gacor hari ini" "pg soft" "gates of olympus"',
+        '"situs toto" "togel 4d" "minimal deposit"',
+        '"live casino" "sabung ayam" "link alternatif"',
+        '"slot pulsa tanpa potongan" "telkomsel" "xl"',
+        '"judi bola" "mix parlay" "daftar sekarang"',
+        '"server thailand" "slot gacor" "maxwin"',
+        '"bo togel terpercaya" "result macau" "login"',
+        '"scatter hitam" "mahjong ways 2" "akun demo"',
+        'site:xyz "slot gacor" "daftar" "login"',
+        'site:vip "slot" OR "togel" "link alternatif"',
+        'site:top "rtp slot" OR "slot gacor"',
+        'site:sbs "slot" OR "togel" "daftar"',
+        '"slot777" "jackpot" "deposit qris"',
+        '"bandar judi bola" "agen sbobet88" "daftar"',
     ],
     "pinjol": [
         '"pinjaman online langsung cair" "tanpa ktp" "tanpa bi checking"',
@@ -56,6 +74,22 @@ DORK_QUERIES: dict[str, list[str]] = {
         '"kredit cepat tanpa jaminan" "daftar sekarang"',
         '"pinjaman kilat" "syarat mudah" "cair hari ini"',
         '"solusi dana mendesak" "tanpa survey" "cair cepat"',
+        '"pinjol ilegal mudah cair" "apk" "download"',
+        '"pinjaman uang online" "tenor" "tanpa slip gaji"',
+        '"dana cepat cair" "hubungi whatsapp" "bunga ringan"',
+        '"pinjaman tanpa jaminan" "proses 15 menit" "cair"',
+        '"pinjaman dana darurat" "syarat ktp saja" "wa"',
+        '"apk pinjol" "limit tinggi" "cair langsung"',
+        '"jasa joki pinjol" "galbay" "cairkan"',
+        '"pinjaman koperasi online" "daftar" "langsung cair"',
+        'site:s.id "pinjaman online" OR "dana cair"',
+        'site:xyz "pinjaman" "cair cepat"',
+        'site:top "pinjaman online" "daftar"',
+        '"pinjam uang cepat" "tanpa jaminan" "whatsapp"',
+        '"kredit tanpa agunan" "cair dalam hitungan menit"',
+        '"pinjaman pribadi terpercaya" "chat wa" "langsung cair"',
+        '"dana tunai cepat" "tanpa ribet" "cair hari ini"',
+        '"pinjol langsung cair" "tanpa rekening pribadi"',
     ],
     "phishing": [
         '"dana kaget" "klaim saldo gratis" "login"',
@@ -68,6 +102,22 @@ DORK_QUERIES: dict[str, list[str]] = {
         'site:top "bansos" OR "hadiah" "daftar"',
         '"bantuan sosial" "isi formulir" "nomor telegram" -site:go.id',
         '"loker bumn" "biaya administrasi" "transfer" -site:bumn.go.id',
+        '"festival gebyar" "brimo" "cetak kupon" -site:bri.co.id',
+        '"undian poin" "livin mandiri" "klaim hadiah" -site:bankmandiri.co.id',
+        '"tarif transfer baru" "bank bca" "konfirmasi" -site:bca.co.id',
+        '"perubahan tarif" "bank bri" "formulir" -site:bri.co.id',
+        '"klaim saldo dana gratis" "telegram" "masukkan nomor"',
+        '"gebyar bni" "pendaftaran kupon undian" -site:bni.co.id',
+        '"daftar bansos online" "nik ktp" "telegram" -site:go.id',
+        '"bantuan umkm" "daftar online" "klik link" -site:go.id',
+        '"aktivasi brimo" "pembaruan data" -site:bri.co.id',
+        '"hadiah ulang tahun" "shoppe" OR "lazada" "klaim"',
+        'site:sbs "klaim" OR "hadiah" OR "kupon"',
+        'site:cfd "dana" OR "bri" OR "bca"',
+        'site:online "bansos" OR "kupon" "daftar"',
+        '"pemenang undian" "kode otp" OR "pin atm"',
+        '"pembatalan transaksi" "klik tautan" "verifikasi"',
+        '"subsidi bbm" "daftar penerima" "telegram" -site:go.id',
     ],
     "defacement": [
         'site:.go.id "slot gacor" OR "maxwin" OR "rtp slot"',
@@ -80,59 +130,111 @@ DORK_QUERIES: dict[str, list[str]] = {
         'site:.sch.id "bandar togel" OR "daftar slot"',
         'site:.go.id "pinjaman online" "langsung cair"',
         'site:.ac.id "depo 10k" OR "bonus new member"',
+        'site:.go.id "scatter hitam" OR "pg soft"',
+        'site:.ac.id "link alternatif" "slot" "daftar"',
+        'site:.sch.id "rtp live" OR "slot777"',
+        'site:.desa.id "pragmatic play" OR "slot88"',
+        'site:.or.id "togel 4d" OR "bandar togel"',
+        'site:.go.id "slot thailand" OR "server thailand"',
+        'site:.ac.id "slot gacor hari ini" "login"',
+        'site:.sch.id "deposit dana" "slot"',
+        'site:.go.id "toto 4d" OR "judi online"',
+        'site:.ac.id "bo togel" OR "situs toto"',
+        'site:.desa.id "slot88" OR "bonus new member"',
+        'site:.or.id "mahjong ways" OR "maxwin"',
+        'site:.go.id "dana kaget" "klaim"',
+        'site:.ac.id "sabung ayam" OR "live casino"',
+        'site:.sch.id "link alternatif resmi" "slot"',
+        'site:.go.id "akun pro" "slot gacor"',
     ],
 }
 
-SKIP_DORK_DOMAINS = frozenset(
+DOMAIN_BLACKLIST = frozenset(
     {
-        "google.com",
-        "google.co.id",
-        "bing.com",
-        "duckduckgo.com",
-        "youtube.com",
-        "youtu.be",
-        "facebook.com",
-        "instagram.com",
-        "tiktok.com",
-        "twitter.com",
-        "x.com",
-        "wikipedia.org",
-        "id.wikipedia.org",
+        # Portal Berita & Media
         "detik.com",
         "kompas.com",
-        "cnnindonesia.com",
-        "tribunnews.com",
         "liputan6.com",
-        "tempo.co",
-        "antaranews.com",
+        "tribunnews.com",
+        "cnnindonesia.com",
+        "cnbcnews.com",
         "cnbcindonesia.com",
+        "tempo.co",
+        "antara.news",
+        "antaranews.com",
         "kumparan.com",
-        "suara.com",
-        "okezone.com",
-        "merdeka.com",
-        "sindonews.com",
-        "viva.co.id",
         "idntimes.com",
+        "suara.com",
+        "merdeka.com",
+        "viva.co.id",
+        "okezone.com",
+        "sindonews.com",
+        "jpnn.com",
+        "republika.co.id",
+        "tirto.id",
+        # Forum, Q&A, & Media Sosial Umum
+        "zhihu.com",
+        "reddit.com",
+        "quora.com",
+        "stackexchange.com",
+        "stackoverflow.com",
+        "kaskus.co.id",
+        "facebook.com",
+        "instagram.com",
+        "twitter.com",
+        "x.com",
+        "tiktok.com",
+        "youtube.com",
+        "youtu.be",
+        "linkedin.com",
+        "pinterest.com",
+        "medium.com",
+        # Situs Utilitas, Teknologi, Regulator & Marketplace Besar
+        "microsoft.com",
+        "support.microsoft.com",
+        "google.com",
+        "google.co.id",
+        "apple.com",
+        "apps.apple.com",
+        "play.google.com",
+        "github.com",
+        "wikipedia.org",
+        "wikimedia.org",
+        "yahoo.com",
+        "yahoo.co.jp",
+        "bing.com",
+        "duckduckgo.com",
+        "scribd.com",
+        "shopee.co.id",
+        "tokopedia.com",
+        "lazada.co.id",
+        "blibli.com",
+        "bukalapak.com",
+        "calculator.com",
+        "png2pdf.com",
+        "games.co.id",
+        "playvalorant.com",
+        "medscape.com",
+        "digitalspy.com",
+        "orange.fr",
         "kominfo.go.id",
         "komdigi.go.id",
         "ojk.go.id",
         "bi.go.id",
-        "github.com",
-        "linkedin.com",
-        "reddit.com",
-        "play.google.com",
-        "apps.apple.com",
     }
 )
 
+# Alias kompatibilitas dengan modul/test sebelumnya
+SKIP_DORK_DOMAINS = DOMAIN_BLACKLIST
+
 
 def _is_skipped_domain(host: str) -> bool:
-    return any(host == base or host.endswith(f".{base}") for base in SKIP_DORK_DOMAINS)
+    return any(host == base or host.endswith(f".{base}") for base in DOMAIN_BLACKLIST)
 
 
 def filter_dork_urls(urls: Iterable[str], category: str) -> list[str]:
-    """Validasi, saring portal berita/regulator/medsos, dan deduplikasi hasil pencarian."""
-    _ = category  # Disiapkan bila di masa depan filter berbeda per kategori.
+    """Validasi, saring domain blacklist (termasuk subdomain), dan deduplikasi hasil pencarian."""
+    _ = category
     seen: set[str] = set()
     kept: list[str] = []
     for raw in urls:
@@ -149,6 +251,17 @@ def filter_dork_urls(urls: Iterable[str], category: str) -> list[str]:
             seen.add(normalized)
             kept.append(cleaned)
     return kept
+
+
+def build_bing_query(query: str) -> str:
+    """Tambahkan operator negatif -site:zhihu.com -site:microsoft.com pada query Bing."""
+    q = query.strip()
+    extras: list[str] = []
+    lowered = q.lower()
+    for term in BING_NEGATIVE_OPERATORS.split():
+        if term not in lowered:
+            extras.append(term)
+    return f"{q} {' '.join(extras)}".strip() if extras else q
 
 
 def decode_bing_redirect_url(href: str) -> str:
@@ -211,11 +324,16 @@ async def search_bing(
     client: httpx.AsyncClient,
     query: str,
     max_results: int = 20,
+    first: int = 1,
 ) -> list[str]:
-    """Cari URL via Bing Search HTML gratis."""
+    """Cari URL via Bing Search HTML gratis dengan dukungan pagination parameter first=."""
     resp = await client.get(
         "https://www.bing.com/search",
-        params={"q": query, "count": str(max_results)},
+        params={
+            "q": build_bing_query(query),
+            "count": str(max_results),
+            "first": str(max(1, first)),
+        },
     )
     resp.raise_for_status()
     return parse_bing_html(resp.text)[:max_results]
@@ -278,13 +396,14 @@ async def search_query(
     client: httpx.AsyncClient,
     settings: Settings,
     max_results: int = 20,
+    first: int = 1,
 ) -> list[str]:
     """Dispatch pencarian ke adapter engine aktif sesuai konfigurasi DORK_ENGINE."""
     selected = engine.lower().strip()
     if selected == "duckduckgo":
         return await search_duckduckgo(query, max_results=max_results)
     if selected == "bing":
-        return await search_bing(client, query, max_results=max_results)
+        return await search_bing(client, query, max_results=max_results, first=first)
     if selected == "searxng":
         return await search_searxng(client, settings.searxng_url, query, max_results=max_results)
     if selected == "serper":
@@ -305,7 +424,7 @@ class DorkerWorker:
         self._stop_event = asyncio.Event()
 
     async def run(self) -> None:
-        """Jalankan siklus pencarian dorker 24 jam hingga dihentikan."""
+        """Jalankan siklus pencarian dorker 24 jam dengan pagination Bing & jeda 10 menit."""
         await self._db.connect()
         http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(HTTP_TIMEOUT_SECONDS),
@@ -318,32 +437,38 @@ class DorkerWorker:
         queries = list(DORK_QUERIES.get(category, DORK_QUERIES["judol"]))
 
         logger.info(
-            "DorkerWorker aktif (worker_id=%s, category=%s, engine=%s, delay=%.1fs)",
+            "DorkerWorker aktif (worker_id=%s, category=%s, engine=%s, queries=%d, delay=%.1fs)",
             self._settings.worker_id,
             category,
             engine,
+            len(queries),
             self._settings.dork_delay_seconds,
         )
 
+        cycle_idx = 0
         try:
             while not self._stop_event.is_set():
                 random.shuffle(queries)
-                for query in queries:
+                for query_idx, query in enumerate(queries):
                     if self._stop_event.is_set():
                         break
+                    first_offset = BING_PAGE_OFFSETS[(cycle_idx + query_idx) % len(BING_PAGE_OFFSETS)]
                     try:
                         raw_urls = await search_query(
                             engine=engine,
                             query=query,
                             client=http_client,
                             settings=self._settings,
+                            first=first_offset,
                         )
                         filtered = filter_dork_urls(raw_urls, category=category)
                         inserted = await self._db.insert_urls(filtered, source="dork")
+                        page_info = f" first={first_offset}" if engine == "bing" else ""
                         logger.info(
-                            "[DORK:%s/%s] query=%r -> hasil=%d | lolos=%d | baru=%d",
+                            "[DORK:%s/%s%s] query=%r -> hasil=%d | lolos=%d | baru=%d",
                             category,
                             engine,
+                            page_info,
                             query[:48],
                             len(raw_urls),
                             len(filtered),
@@ -362,6 +487,7 @@ class DorkerWorker:
                     delay = self._settings.dork_delay_seconds + random.uniform(0.5, 1.5)
                     await asyncio.sleep(delay)
 
+                cycle_idx += 1
                 if not self._stop_event.is_set():
                     logger.info(
                         "[DORK] Siklus kategori %s selesai. Istirahat %.0fs...",

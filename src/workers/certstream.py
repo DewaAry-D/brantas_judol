@@ -24,6 +24,7 @@ BATCH_SIZE = 25
 FLUSH_INTERVAL_SECONDS = 3.0
 RECONNECT_DELAY_SECONDS = 5.0
 MAX_SEEN_CACHE = 20_000
+HEARTBEAT_INTERVAL_CERTS = 2_000
 
 STRONG_KEYWORDS = (
     "slotgacor",
@@ -74,6 +75,12 @@ STRONG_KEYWORDS = (
     "qq88",
     "indo4d",
     "situs4d",
+    "brimo-kupon",
+    "gebyar-bri",
+    "kupon-bri",
+    "undian-bri",
+    "undian-bca",
+    "undian-mandiri",
 )
 
 MEDIUM_KEYWORDS = (
@@ -105,6 +112,15 @@ MEDIUM_KEYWORDS = (
     "mpo",
     "wede",
     "bet",
+    "bri-",
+    "-bri",
+    "bca-",
+    "-bca",
+    "mandiri-",
+    "-mandiri",
+    "brimo",
+    "livin",
+    "kupon",
 )
 
 NUMBER_SIGNALS = ("88", "77", "138", "303", "777", "888", "4d")
@@ -151,6 +167,10 @@ EXCLUDED_BASE_DOMAINS = (
     "instagram.com",
     "tiktok.com",
     "youtube.com",
+    "bri.co.id",
+    "bca.co.id",
+    "bankmandiri.co.id",
+    "bni.co.id",
 )
 
 _STRONG_RE = re.compile("|".join(re.escape(k) for k in STRONG_KEYWORDS))
@@ -213,9 +233,9 @@ def extract_domains_from_message(message: dict[str, Any]) -> list[str]:
     if not isinstance(message, dict) or message.get("message_type") != "certificate_update":
         return []
 
-    data = message.get("data") or {}
-    leaf_cert = data.get("leaf_cert") or {}
-    all_domains = leaf_cert.get("all_domains") or []
+    all_domains = message.get("data", {}).get("leaf_cert", {}).get("all_domains", [])
+    if not isinstance(all_domains, list):
+        return []
 
     seen: set[str] = set()
     urls: list[str] = []
@@ -229,6 +249,26 @@ def extract_domains_from_message(message: dict[str, Any]) -> list[str]:
             seen.add(normalized)
             urls.append(candidate_url)
     return urls
+
+
+class CertstreamHeartbeatTracker:
+    """Penghitung sertifikat CT Logs untuk log heartbeat periodik setiap N sertifikat."""
+
+    def __init__(self, interval: int = HEARTBEAT_INTERVAL_CERTS) -> None:
+        self.interval = max(1, interval)
+        self.scanned_certs = 0
+        self.matched_domains = 0
+
+    def record(self, matched_count: int) -> str | None:
+        """Catat 1 sertifikat yang dipindai dan kembalikan pesan log jika mencapai kelipatan interval."""
+        self.scanned_certs += 1
+        self.matched_domains += max(0, matched_count)
+        if self.scanned_certs % self.interval == 0:
+            return (
+                f"[CERTSTREAM] Dipindai: {self.scanned_certs} sertifikat | "
+                f"Lolos filter: {self.matched_domains} domain"
+            )
+        return None
 
 
 class CertstreamWorker:
@@ -246,6 +286,7 @@ class CertstreamWorker:
         self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=5000)
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._stop_event = asyncio.Event()
+        self._heartbeat = CertstreamHeartbeatTracker(HEARTBEAT_INTERVAL_CERTS)
 
     def _enqueue_url(self, loop: asyncio.AbstractEventLoop, url: str) -> None:
         normalized = normalize_url(url)
@@ -263,7 +304,14 @@ class CertstreamWorker:
         def on_message(message: dict[str, Any], context: Any) -> None:
             if self._stop_event.is_set():
                 raise SystemExit(0)
+            if not isinstance(message, dict) or message.get("message_type") != "certificate_update":
+                return
+
             urls = extract_domains_from_message(message)
+            heartbeat_msg = self._heartbeat.record(len(urls))
+            if heartbeat_msg:
+                logger.info(heartbeat_msg)
+
             for url in urls:
                 if not loop.is_closed():
                     loop.call_soon_threadsafe(self._enqueue_url, loop, url)

@@ -6,15 +6,20 @@ import httpx
 import pytest
 
 from src.workers.certstream import (
+    CertstreamHeartbeatTracker,
     clean_cert_domain,
     extract_domains_from_message,
     is_suspicious_domain,
 )
 from src.workers.dorker import (
+    CYCLE_COOLDOWN_SECONDS,
+    DOMAIN_BLACKLIST,
     DORK_QUERIES,
+    build_bing_query,
     decode_bing_redirect_url,
     filter_dork_urls,
     parse_bing_html,
+    search_bing,
     search_searxng,
     search_serper,
 )
@@ -45,6 +50,9 @@ class TestCertstreamFilter:
             "pinjolcepat.top",
             "danakaget-klaim.site",
             "maxwin-zeus.com",
+            "bri-kupon.xyz",
+            "undian-bca.top",
+            "mandiri-poin.sbs",
         ],
     )
     def test_suspicious_domains_matched(self, domain: str) -> None:
@@ -58,10 +66,20 @@ class TestCertstreamFilter:
             "slot-machine-history.org",
             "mail.maxwin88.xyz",
             "app.github.io",
+            "ib.bri.co.id",
         ],
     )
     def test_benign_or_infra_domains_rejected(self, domain: str) -> None:
         assert is_suspicious_domain(domain) is False
+
+    def test_certstream_heartbeat_tracker(self) -> None:
+        tracker = CertstreamHeartbeatTracker(interval=2000)
+        for _ in range(1999):
+            assert tracker.record(0) is None
+        msg = tracker.record(3)
+        assert msg is not None
+        assert "2000 sertifikat" in msg
+        assert "3 domain" in msg
 
     def test_extract_domains_from_message(self) -> None:
         message = {
@@ -85,14 +103,21 @@ class TestDorkerHelpers:
     """Uji kamus dork, penyaringan noise, decoder Bing, dan validasi config adapter."""
 
     def test_all_four_categories_have_queries(self) -> None:
+        assert CYCLE_COOLDOWN_SECONDS >= 600.0
         for category in ("judol", "pinjol", "phishing", "defacement"):
             assert category in DORK_QUERIES
-            assert len(DORK_QUERIES[category]) >= 8
+            assert len(DORK_QUERIES[category]) >= 25
 
-    def test_filter_dork_urls_removes_news_and_keeps_targets(self) -> None:
+    def test_filter_dork_urls_removes_blacklist_and_subdomains(self) -> None:
         raw = [
             "https://www.detik.com/news/judol",
             "https://www.komdigi.go.id/berita",
+            "https://www.zhihu.com/question/123",
+            "https://sub.zhihu.com/topic/456",
+            "https://support.microsoft.com/en-us/topic",
+            "https://www.calculator.com/math",
+            "https://www.shopee.co.id/promo",
+            "https://www.yahoo.co.jp/news",
             "https://heylink.me/slotgacor88/",
             "https://slot88vip.xyz/daftar?ref=1",
             "http://localhost/test",
@@ -101,10 +126,33 @@ class TestDorkerHelpers:
         filtered_judol = filter_dork_urls(raw, category="judol")
         assert "https://heylink.me/slotgacor88/" in filtered_judol
         assert "https://slot88vip.xyz/daftar?ref=1" in filtered_judol
-        assert all("detik.com" not in u and "komdigi.go.id" not in u for u in filtered_judol)
+        for bad in ("detik.com", "komdigi.go.id", "zhihu.com", "microsoft.com", "calculator.com", "shopee.co.id", "yahoo.co.jp"):
+            assert all(bad not in u for u in filtered_judol)
+        assert "zhihu.com" in DOMAIN_BLACKLIST
 
         filtered_deface = filter_dork_urls(raw, category="defacement")
         assert "https://pemda.go.id/slot-gacor/" in filtered_deface
+
+    @pytest.mark.asyncio
+    async def test_bing_pagination_and_negative_operators(self) -> None:
+        assert "-site:zhihu.com" in build_bing_query('"slot gacor"')
+        assert "-site:microsoft.com" in build_bing_query('"slot gacor"')
+
+        captured_params: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_params.update(dict(request.url.params))
+            return httpx.Response(
+                200,
+                text="<li class='b_algo'><h2><a href='https://slot77.xyz/'>Slot77</a></h2></li>",
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            urls = await search_bing(client, '"slot gacor"', max_results=20, first=11)
+
+        assert urls == ["https://slot77.xyz/"]
+        assert captured_params["first"] == "11"
+        assert "-site:zhihu.com" in captured_params["q"]
 
     def test_decode_bing_redirect_and_parse_html(self) -> None:
         bing_href = "https://www.bing.com/ck/a?!&&p=123&u=a1aHR0cHM6Ly9zbG90ODgueHl6L2RhZnRhcg&ntb=1"

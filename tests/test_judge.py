@@ -11,12 +11,18 @@ from src.db import (
     STATUS_REJECTED_AI,
     STATUS_REJECTED_PREFILTER,
 )
+from src.workers import judge as judge_module
 from src.workers.judge import (
+    DEEPSEEK_MAX_TOKENS,
+    DEEPSEEK_SYSTEM_PROMPT,
     MAX_BODY_CHARS,
     AIVerdict,
+    PageContent,
+    classify_with_deepseek,
     decide_status,
     evaluate_http_response,
     extract_page_content,
+    fetch_and_prefilter,
     parse_ai_verdict,
 )
 
@@ -36,7 +42,7 @@ class TestPrefilterAndExtraction:
         assert result.status == STATUS_DEAD
         assert result.http_status == status_code
 
-    def test_http_403_rejected_prefilter(self) -> None:
+    def test_http_403_routes_to_needs_review(self) -> None:
         result = evaluate_http_response(
             http_status=403,
             final_url="https://example.xyz/",
@@ -44,7 +50,55 @@ class TestPrefilterAndExtraction:
             html="<html><body>Forbidden</body></html>",
         )
         assert result.passed is False
-        assert result.status == STATUS_REJECTED_PREFILTER
+        assert result.status == STATUS_NEEDS_REVIEW
+
+    @pytest.mark.asyncio
+    async def test_fetch_http_403_uses_curl_cffi_fallback_and_bypasses(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, headers={"content-type": "text/html"}, text="Just a moment...")
+
+        async def fake_curl_cffi(_url: str) -> tuple[int, str, str, str]:
+            return (
+                200,
+                "https://slot88.xyz/",
+                "text/html",
+                "<html><head><title>Slot88</title></head><body>Daftar slot gacor maxwin deposit pulsa sekarang!</body></html>",
+            )
+
+        monkeypatch.setattr(judge_module, "_fetch_with_curl_cffi", fake_curl_cffi)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await fetch_and_prefilter(client, "https://slot88.xyz/")
+
+        assert result.passed is True
+        assert result.http_status == 200
+        assert result.content is not None
+        assert "Slot88" in result.content.title
+
+    @pytest.mark.asyncio
+    async def test_fetch_http_403_still_blocked_goes_needs_review(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, headers={"content-type": "text/html"}, text="Forbidden")
+
+        async def fake_curl_cffi(_url: str) -> tuple[int, str, str, str]:
+            return (403, "https://target-cf.xyz/", "text/html", "Forbidden")
+
+        monkeypatch.setattr(judge_module, "_fetch_with_curl_cffi", fake_curl_cffi)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await fetch_and_prefilter(client, "https://target-cf.xyz/")
+
+        assert result.passed is False
+        assert result.status == STATUS_NEEDS_REVIEW
+        assert result.http_status == 403
 
     @pytest.mark.parametrize("content_type", ["application/pdf", "image/png", "application/octet-stream"])
     def test_non_html_content_type_rejected(self, content_type: str) -> None:
@@ -214,3 +268,99 @@ class TestAIVerdictParsingAndDecision:
             reason="test",
         )
         assert decide_status(verdict) == expected_status
+
+    def test_prompt_and_token_budget_updated(self) -> None:
+        assert DEEPSEEK_MAX_TOKENS >= 400
+        lowered = DEEPSEEK_SYSTEM_PROMPT.lower()
+        assert "dewasa" in lowered
+        assert "12 kata" in lowered
+
+    @pytest.mark.asyncio
+    async def test_classify_retries_empty_and_broken_json(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        responses = iter(
+            [
+                "",
+                '{"is_illegal": true, "category": "judol", "reason": "terpotong',
+                '{"is_illegal": true, "category": "judol", "confidence": 0.94, "reason": "Menawarkan slot gacor deposit pulsa"}',
+            ]
+        )
+        calls = 0
+
+        async def fake_create(**_kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            text = next(responses)
+
+            class Msg:
+                content = text
+
+            class Choice:
+                message = Msg()
+
+            class Resp:
+                choices = [Choice()]
+
+            return Resp()
+
+        class FakeCompletions:
+            create = staticmethod(fake_create)
+
+        class FakeChat:
+            completions = FakeCompletions()
+
+        class FakeClient:
+            chat = FakeChat()
+
+        async def no_sleep(_sec: float) -> None:
+            return None
+
+        monkeypatch.setattr(judge_module.asyncio, "sleep", no_sleep)
+        content = PageContent(
+            final_url="https://222iindo.com/",
+            http_status=200,
+            title="222iindo Slot",
+            meta_description="Slot gacor",
+            body_text="Daftar slot gacor deposit pulsa dan RTP live",
+        )
+        verdict = await classify_with_deepseek(FakeClient(), "deepseek-flash", "https://222iindo.com/", content)  # type: ignore[arg-type]
+        assert calls == 3
+        assert verdict.is_illegal is True
+        assert verdict.category == "judol"
+        assert verdict.confidence == pytest.approx(0.94)
+
+    @pytest.mark.asyncio
+    async def test_classify_raises_after_three_invalid_outputs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def always_empty(**_kwargs: object) -> object:
+            class Msg:
+                content = ""
+
+            class Choice:
+                message = Msg()
+
+            class Resp:
+                choices = [Choice()]
+
+            return Resp()
+
+        class FakeCompletions:
+            create = staticmethod(always_empty)
+
+        class FakeChat:
+            completions = FakeCompletions()
+
+        class FakeClient:
+            chat = FakeChat()
+
+        async def no_sleep(_sec: float) -> None:
+            return None
+
+        monkeypatch.setattr(judge_module.asyncio, "sleep", no_sleep)
+        content = PageContent(
+            final_url="https://broken.xyz/",
+            http_status=200,
+            title="Test",
+            meta_description="",
+            body_text="Konten uji halaman slot gacor.",
+        )
+        with pytest.raises(ValueError):
+            await classify_with_deepseek(FakeClient(), "deepseek-flash", "https://broken.xyz/", content)  # type: ignore[arg-type]
