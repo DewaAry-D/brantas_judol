@@ -6,6 +6,8 @@ import asyncio
 import json
 import logging
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,7 +15,8 @@ import httpx
 import openai
 from bs4 import BeautifulSoup
 from tenacity import (
-    retry,
+    AsyncRetrying,
+    RetryCallState,
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
@@ -29,6 +32,8 @@ from src.db import (
     STATUS_REJECTED_PREFILTER,
     Database,
 )
+from src.normalizer import extract_domain
+from src.workers.dorker import is_blacklisted_domain
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +44,7 @@ POLL_INTERVAL_SECONDS = 3.0
 STALE_RECOVERY_INTERVAL_SECONDS = 120.0
 DEEPSEEK_MAX_TOKENS = 450
 AI_PARSE_MAX_ATTEMPTS = 3
+RATE_LIMIT_COOLDOWN_SECONDS = 25.0
 
 try:
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
@@ -534,24 +540,12 @@ async def _create_completion_text(
     return response.choices[0].message.content or ""
 
 
-@retry(
-    retry=retry_if_exception_type(
-        (
-            openai.RateLimitError,
-            openai.APITimeoutError,
-            openai.APIConnectionError,
-            openai.InternalServerError,
-        )
-    ),
-    wait=wait_exponential(multiplier=2, min=2, max=32),
-    stop=stop_after_attempt(4),
-    reraise=True,
-)
 async def classify_with_deepseek(
     client: openai.AsyncOpenAI,
     model: str,
     raw_url: str,
     content: PageContent,
+    on_rate_limit: Callable[[], None] | None = None,
 ) -> AIVerdict:
     """Klasifikasikan konten halaman menggunakan DeepSeek Uncensored dengan backoff & retry parse."""
     messages: list[dict[str, str]] = [
@@ -559,25 +553,48 @@ async def classify_with_deepseek(
         {"role": "user", "content": _build_user_prompt(raw_url, content)},
     ]
 
-    last_parse_err: ValueError | None = None
-    for attempt in range(1, AI_PARSE_MAX_ATTEMPTS + 1):
-        raw_text = await _create_completion_text(client=client, model=model, messages=messages)
-        try:
-            return parse_ai_verdict(raw_text)
-        except ValueError as exc:
-            last_parse_err = exc
-            if attempt < AI_PARSE_MAX_ATTEMPTS:
-                logger.warning(
-                    "[AI RETRY PARSE %d/%d] %s: %s",
-                    attempt,
-                    AI_PARSE_MAX_ATTEMPTS - 1,
-                    raw_url,
-                    exc,
-                )
-                await asyncio.sleep(0.5)
+    def _before_sleep(retry_state: RetryCallState) -> None:
+        if on_rate_limit is not None and retry_state.outcome is not None:
+            exc = retry_state.outcome.exception()
+            if isinstance(exc, openai.RateLimitError):
+                on_rate_limit()
 
-    assert last_parse_err is not None
-    raise last_parse_err
+    async for attempt in AsyncRetrying(
+        retry=retry_if_exception_type(
+            (
+                openai.RateLimitError,
+                openai.APITimeoutError,
+                openai.APIConnectionError,
+                openai.InternalServerError,
+            )
+        ),
+        wait=wait_exponential(multiplier=2, min=2, max=32),
+        stop=stop_after_attempt(4),
+        before_sleep=_before_sleep,
+        reraise=True,
+    ):
+        with attempt:
+            last_parse_err: ValueError | None = None
+            for parse_attempt in range(1, AI_PARSE_MAX_ATTEMPTS + 1):
+                raw_text = await _create_completion_text(client=client, model=model, messages=messages)
+                try:
+                    return parse_ai_verdict(raw_text)
+                except ValueError as exc:
+                    last_parse_err = exc
+                    if parse_attempt < AI_PARSE_MAX_ATTEMPTS:
+                        logger.warning(
+                            "[AI RETRY PARSE %d/%d] %s: %s",
+                            parse_attempt,
+                            AI_PARSE_MAX_ATTEMPTS - 1,
+                            raw_url,
+                            exc,
+                        )
+                        await asyncio.sleep(0.5)
+
+            assert last_parse_err is not None
+            raise last_parse_err
+
+    raise RuntimeError("Unreachable retry loop")
 
 
 class JudgeWorker:
@@ -592,6 +609,13 @@ class JudgeWorker:
         self._db = db or Database(self._settings)
         self._semaphore = asyncio.Semaphore(self._settings.max_concurrency)
         self._stop_event = asyncio.Event()
+        self._rate_limit_until: float = 0.0
+
+    def _trigger_rate_limit_cooldown(self) -> None:
+        self._rate_limit_until = max(
+            self._rate_limit_until,
+            time.monotonic() + RATE_LIMIT_COOLDOWN_SECONDS,
+        )
 
     async def process_item(
         self,
@@ -603,6 +627,19 @@ class JudgeWorker:
         url_id = int(item["id"])
         raw_url = str(item["raw_url"])
         normalized_url = str(item["normalized_url"])
+
+        host = extract_domain(normalized_url)
+        if is_blacklisted_domain(host):
+            reason = f"Domain blacklist: {host}"[:200]
+            await self._db.update_verdict(
+                url_id=url_id,
+                status=STATUS_REJECTED_PREFILTER,
+                http_status=None,
+                ai_reason=reason,
+                worker_id=self._settings.worker_id,
+            )
+            logger.info("[PREFILTER] %s -> %s (%s)", normalized_url, STATUS_REJECTED_PREFILTER, reason)
+            return STATUS_REJECTED_PREFILTER
 
         async with self._semaphore:
             prefilter = await fetch_and_prefilter(http_client, raw_url)
@@ -618,15 +655,37 @@ class JudgeWorker:
                 logger.info("[PREFILTER] %s -> %s (%s)", normalized_url, status, prefilter.reason)
                 return status
 
+            now = time.monotonic()
+            if now < self._rate_limit_until:
+                wait_secs = self._rate_limit_until - now
+                logger.info("[AI COOLDOWN] Menunggu %.1fs sebelum panggil AI untuk %s", wait_secs, normalized_url)
+                await asyncio.sleep(wait_secs)
+
             try:
                 verdict = await classify_with_deepseek(
                     client=ai_client,
                     model=self._settings.deepseek_model,
                     raw_url=raw_url,
                     content=prefilter.content,
+                    on_rate_limit=self._trigger_rate_limit_cooldown,
                 )
+            except openai.RateLimitError as exc:
+                self._trigger_rate_limit_cooldown()
+                logger.warning(
+                    "[AI RATE LIMIT] %s (%s) -> cooldown %.0fs & kembalikan ke NEW",
+                    normalized_url,
+                    type(exc).__name__,
+                    RATE_LIMIT_COOLDOWN_SECONDS,
+                )
+                await self._db.update_verdict(
+                    url_id=url_id,
+                    status=STATUS_NEW,
+                    http_status=prefilter.http_status,
+                    ai_reason=f"AI transient error: {type(exc).__name__}",
+                    worker_id=None,
+                )
+                return STATUS_NEW
             except (
-                openai.RateLimitError,
                 openai.APITimeoutError,
                 openai.APIConnectionError,
                 openai.InternalServerError,

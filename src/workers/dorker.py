@@ -56,40 +56,40 @@ DORK_QUERIES: dict[str, list[str]] = {
         '"server thailand" "slot gacor" "maxwin"',
         '"bo togel terpercaya" "result macau" "login"',
         '"scatter hitam" "mahjong ways 2" "akun demo"',
-        'site:xyz "slot gacor" "daftar" "login"',
-        'site:vip "slot" OR "togel" "link alternatif"',
-        'site:top "rtp slot" OR "slot gacor"',
-        'site:sbs "slot" OR "togel" "daftar"',
+        'site:.xyz "slot gacor" "daftar" "login"',
+        'site:.vip "slot" OR "togel" "link alternatif"',
+        'site:.top "rtp slot" OR "slot gacor"',
+        'site:.sbs "slot" OR "togel" "daftar"',
         '"slot777" "jackpot" "deposit qris"',
         '"bandar judi bola" "agen sbobet88" "daftar"',
     ],
     "pinjol": [
-        '"pinjaman online langsung cair" "tanpa ktp" "tanpa bi checking"',
-        '"pinjol cepat cair" "bunga rendah" "tanpa agunan" wa',
-        '"pinjaman dana tunai" "5 menit cair" "tanpa verifikasi"',
-        '"jasa cairkan limit" "gestun" "pinjol legal ilegal"',
+        '"pinjaman online" "langsung cair" -ojk -kompas -detik',
+        '"pinjol ilegal" apk download -ojk -kompas -detik',
+        'site:.xyz "pinjaman online" cair',
+        'site:.top "pinjol" daftar',
+        'site:.vip "pinjaman" "cair cepat"',
+        'site:.sbs "pinjaman online" OR "dana cair"',
+        'site:s.id "pinjaman" cair',
         'site:heylink.me "pinjaman online" OR "dana cepat"',
         'site:linktr.ee "pinjam uang" OR "pinjol cair"',
-        '"pinjaman pribadi" "langsung cair ke rekening" "wa.me"',
-        '"kredit cepat tanpa jaminan" "daftar sekarang"',
-        '"pinjaman kilat" "syarat mudah" "cair hari ini"',
-        '"solusi dana mendesak" "tanpa survey" "cair cepat"',
-        '"pinjol ilegal mudah cair" "apk" "download"',
-        '"pinjaman uang online" "tenor" "tanpa slip gaji"',
-        '"dana cepat cair" "hubungi whatsapp" "bunga ringan"',
-        '"pinjaman tanpa jaminan" "proses 15 menit" "cair"',
-        '"pinjaman dana darurat" "syarat ktp saja" "wa"',
-        '"apk pinjol" "limit tinggi" "cair langsung"',
-        '"jasa joki pinjol" "galbay" "cairkan"',
-        '"pinjaman koperasi online" "daftar" "langsung cair"',
-        'site:s.id "pinjaman online" OR "dana cair"',
-        'site:xyz "pinjaman" "cair cepat"',
-        'site:top "pinjaman online" "daftar"',
-        '"pinjam uang cepat" "tanpa jaminan" "whatsapp"',
-        '"kredit tanpa agunan" "cair dalam hitungan menit"',
-        '"pinjaman pribadi terpercaya" "chat wa" "langsung cair"',
-        '"dana tunai cepat" "tanpa ribet" "cair hari ini"',
-        '"pinjol langsung cair" "tanpa rekening pribadi"',
+        '"pinjaman dana tunai" "5 menit cair" "wa"',
+        '"pinjaman online" "tanpa bi checking" "daftar"',
+        '"pinjol cepat cair" "tanpa agunan" whatsapp',
+        '"pinjaman pribadi" "langsung cair" "wa.me"',
+        '"kredit cepat tanpa jaminan" "cair hari ini"',
+        '"pinjaman kilat" "syarat ktp" "cair"',
+        '"solusi dana mendesak" "tanpa survey" cair',
+        '"apk pinjol" "limit tinggi" download',
+        '"jasa cairkan limit" "gestun" whatsapp',
+        '"jasa joki pinjol" "galbay" wa',
+        '"pinjaman koperasi online" "langsung cair"',
+        '"pinjam uang cepat" "tanpa jaminan" wa',
+        '"dana cepat cair" "bunga ringan" whatsapp',
+        '"kredit tanpa agunan" "cair cepat" daftar',
+        '"dana tunai cepat" "tanpa ribet" cair',
+        '"pinjol langsung cair" "tanpa verifikasi"',
+        '"pinjaman uang online" "tanpa slip gaji" cair',
     ],
     "phishing": [
         '"dana kaget" "klaim saldo gratis" "login"',
@@ -98,8 +98,8 @@ DORK_QUERIES: dict[str, list[str]] = {
         '"gebyar hadiah" "bank bri" "daftar kupon" -site:bri.co.id',
         '"subsidi listrik gratis" "klaim" -site:pln.co.id -site:go.id',
         '"verifikasi akun" "blokir rekening" "klik disini"',
-        'site:xyz "dana kaget" OR "klaim hadiah"',
-        'site:top "bansos" OR "hadiah" "daftar"',
+        'site:.xyz "dana kaget" OR "klaim hadiah"',
+        'site:.top "bansos" OR "hadiah" "daftar"',
         '"bantuan sosial" "isi formulir" "nomor telegram" -site:go.id',
         '"loker bumn" "biaya administrasi" "transfer" -site:bumn.go.id',
         '"festival gebyar" "brimo" "cetak kupon" -site:bri.co.id',
@@ -112,9 +112,9 @@ DORK_QUERIES: dict[str, list[str]] = {
         '"bantuan umkm" "daftar online" "klik link" -site:go.id',
         '"aktivasi brimo" "pembaruan data" -site:bri.co.id',
         '"hadiah ulang tahun" "shoppe" OR "lazada" "klaim"',
-        'site:sbs "klaim" OR "hadiah" OR "kupon"',
-        'site:cfd "dana" OR "bri" OR "bca"',
-        'site:online "bansos" OR "kupon" "daftar"',
+        'site:.sbs "klaim" OR "hadiah" OR "kupon"',
+        'site:.cfd "dana" OR "bri" OR "bca"',
+        'site:.online "bansos" OR "kupon" "daftar"',
         '"pemenang undian" "kode otp" OR "pin atm"',
         '"pembatalan transaksi" "klik tautan" "verifikasi"',
         '"subsidi bbm" "daftar penerima" "telegram" -site:go.id',
@@ -221,20 +221,45 @@ DOMAIN_BLACKLIST = frozenset(
         "komdigi.go.id",
         "ojk.go.id",
         "bi.go.id",
+        # Tambahan audit log laptop 1 & 2
+        "baidu.com",
+        "zybang.com",
+        "proxysite.com",
+        "fandom.com",
+        "wiki.gg",
+        "tenforums.com",
+        "gtaforum.pl",
+        "juraforum.de",
+        "researchgate.net",
+        "apkpure.net",
+        "uptodown.com",
+        "softonic.com",
+        "bilibili.tv",
+        "hukumonline.com",
+        "ddtc.co.id",
+        "whatsapp.com",
+        "meta.com",
     }
 )
 
 # Alias kompatibilitas dengan modul/test sebelumnya
 SKIP_DORK_DOMAINS = DOMAIN_BLACKLIST
+SKIPPED_FILE_EXTENSIONS = (".pdf", ".doc", ".docx", ".zip")
+
+
+def is_blacklisted_domain(host: str) -> bool:
+    """Kembalikan True jika host atau induk domainnya termasuk DOMAIN_BLACKLIST."""
+    lowered = host.lower().strip()
+    return any(lowered == base or lowered.endswith(f".{base}") for base in DOMAIN_BLACKLIST)
 
 
 def _is_skipped_domain(host: str) -> bool:
-    return any(host == base or host.endswith(f".{base}") for base in DOMAIN_BLACKLIST)
+    return is_blacklisted_domain(host)
 
 
 def filter_dork_urls(urls: Iterable[str], category: str) -> list[str]:
-    """Validasi, saring domain blacklist (termasuk subdomain), dan deduplikasi hasil pencarian."""
-    _ = category
+    """Validasi, saring domain blacklist, ekstensi dokumen/arsip, serta .go.id/.ac.id non-defacement."""
+    cat_lower = category.lower().strip()
     seen: set[str] = set()
     kept: list[str] = []
     for raw in urls:
@@ -244,8 +269,13 @@ def filter_dork_urls(urls: Iterable[str], category: str) -> list[str]:
         normalized = normalize_url(cleaned)
         if normalized is None:
             continue
+        path_only = urlsplit(cleaned).path.lower()
+        if path_only.endswith(SKIPPED_FILE_EXTENSIONS):
+            continue
         host = extract_domain(normalized)
-        if _is_skipped_domain(host):
+        if is_blacklisted_domain(host):
+            continue
+        if cat_lower != "defacement" and (host.endswith(".go.id") or host.endswith(".ac.id")):
             continue
         if normalized not in seen:
             seen.add(normalized)
@@ -326,13 +356,16 @@ async def search_bing(
     max_results: int = 20,
     first: int = 1,
 ) -> list[str]:
-    """Cari URL via Bing Search HTML gratis dengan dukungan pagination parameter first=."""
+    """Cari URL via Bing Search HTML gratis dengan locale Indonesia & pagination parameter first=."""
     resp = await client.get(
         "https://www.bing.com/search",
         params={
             "q": build_bing_query(query),
             "count": str(max_results),
             "first": str(max(1, first)),
+            "mkt": "id-ID",
+            "cc": "ID",
+            "setlang": "id",
         },
     )
     resp.raise_for_status()
@@ -449,10 +482,10 @@ class DorkerWorker:
         try:
             while not self._stop_event.is_set():
                 random.shuffle(queries)
-                for query_idx, query in enumerate(queries):
+                first_offset = BING_PAGE_OFFSETS[cycle_idx % len(BING_PAGE_OFFSETS)]
+                for query in queries:
                     if self._stop_event.is_set():
                         break
-                    first_offset = BING_PAGE_OFFSETS[(cycle_idx + query_idx) % len(BING_PAGE_OFFSETS)]
                     try:
                         raw_urls = await search_query(
                             engine=engine,

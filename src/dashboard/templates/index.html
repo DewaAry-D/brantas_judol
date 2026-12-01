@@ -214,7 +214,7 @@
         <label class="muted" for="claimer-input">Petugas:</label>
         <input id="claimer-input" type="text" value="{{ worker_id }}" placeholder="Nama petugas / laptop">
         <label class="muted">
-          <input id="auto-refresh" type="checkbox" checked> Auto-refresh 5d
+          <input id="auto-refresh" type="checkbox" checked> Auto-refresh 30d
         </label>
         <a class="btn btn-ghost" href="https://imphnen.dev/hackaton-anti-judol" target="_blank" rel="noopener">Form IMPHNEN</a>
         <a class="btn btn-ghost" href="/api/export/writeup?format=markdown">Export Write-Up (MD)</a>
@@ -535,7 +535,7 @@
       if (autoRefresh.checked) {
         loadStats();
       }
-    }, 5000);
+    }, 30000);
 
     loadStats();
     loadClaimed();

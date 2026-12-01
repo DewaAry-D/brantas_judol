@@ -24,10 +24,12 @@ from src.workers.dorker import (
     search_serper,
 )
 from src.workers.snowball import (
+    MAX_LINKS_PER_DOMAIN,
     collapse_common_gambling_path,
     extract_js_redirect_urls,
     extract_meta_refresh_url,
     extract_outbound_links,
+    extract_redirect_urls,
     is_linkbio_or_shortener,
 )
 
@@ -152,7 +154,34 @@ class TestDorkerHelpers:
 
         assert urls == ["https://slot77.xyz/"]
         assert captured_params["first"] == "11"
+        assert captured_params["mkt"] == "id-ID"
+        assert captured_params["cc"] == "ID"
+        assert captured_params["setlang"] == "id"
         assert "-site:zhihu.com" in captured_params["q"]
+
+    def test_dork_queries_use_dotted_tlds_and_filter_extensions_and_gov(self) -> None:
+        for cat, queries in DORK_QUERIES.items():
+            for q in queries:
+                for bare in ("site:xyz ", "site:top ", "site:vip ", "site:sbs ", "site:cfd ", "site:online "):
+                    assert bare not in q, f"Query tanpa titik ditemukan di {cat}: {q}"
+
+        raw = [
+            "https://slot88.xyz/daftar",
+            "https://contoh.xyz/panduan.pdf",
+            "https://contoh.xyz/file.docx",
+            "https://contoh.xyz/arsip.zip",
+            "https://www.baidu.com/s?wd=slot",
+            "https://apkpure.net/pinjol/com.app",
+            "https://www.hukumonline.com/berita/pinjol",
+            "https://pemda.go.id/slot-gacor/",
+            "https://kampus.ac.id/maxwin/",
+        ]
+        filtered_pinjol = filter_dork_urls(raw, category="pinjol")
+        assert filtered_pinjol == ["https://slot88.xyz/daftar"]
+
+        filtered_deface = filter_dork_urls(raw, category="defacement")
+        assert "https://pemda.go.id/slot-gacor/" in filtered_deface
+        assert "https://kampus.ac.id/maxwin/" in filtered_deface
 
     def test_decode_bing_redirect_and_parse_html(self) -> None:
         bing_href = "https://www.bing.com/ck/a?!&&p=123&u=a1aHR0cHM6Ly9zbG90ODgueHl6L2RhZnRhcg&ntb=1"
@@ -220,3 +249,29 @@ class TestSnowballHelpers:
         assert "https://cadangan.vip/" in direct
         assert all("induk.xyz" not in u and "instagram.com" not in u and ".png" not in u for u in direct)
         assert linkbio == ["https://heylink.me/bosslot88"]
+
+    def test_max_links_per_domain_capped_and_redirect_harvesting(self) -> None:
+        assert MAX_LINKS_PER_DOMAIN == 2
+        html = """
+        <html><body>
+            <a href="https://rebahinxxi3.mom/film-1">Film 1</a>
+            <a href="https://rebahinxxi3.mom/film-2">Film 2</a>
+            <a href="https://rebahinxxi3.mom/film-3">Film 3</a>
+            <a href="https://rebahinxxi3.mom/film-4">Film 4</a>
+            <a href="https://mirror-baru.vip/daftar">Mirror</a>
+        </body></html>
+        """
+        direct, _ = extract_outbound_links(html, base_url="https://induk.xyz/")
+        rebahin_links = [u for u in direct if "rebahinxxi3.mom" in u]
+        assert len(rebahin_links) == 2
+        assert "https://mirror-baru.vip/" in direct
+
+        chain = [
+            "https://induk.xyz/",
+            "https://mirror-redirect.sbs/login",
+            "https://lamanlabuh.aduankonten.id/?site=x",
+            "https://sedoparking.com/park",
+            "https://www.zhihu.com/question/1",
+        ]
+        harvested = extract_redirect_urls(chain, source_domain="induk.xyz")
+        assert harvested == ["https://mirror-redirect.sbs/"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -14,6 +15,8 @@ from bs4 import BeautifulSoup
 from src.config import Settings, settings as default_settings
 from src.db import Database
 from src.normalizer import extract_domain, normalize_url
+from src.workers.dorker import is_blacklisted_domain
+from src.workers.judge import ISP_BLOCK_URL_SIGNATURES, PARKED_URL_SIGNATURES
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +25,7 @@ MAX_HTML_BYTES = 512 * 1024
 POLL_INTERVAL_SECONDS = 5.0
 STALE_RECOVERY_INTERVAL_SECONDS = 120.0
 MAX_OUTBOUND_PER_PAGE = 40
+MAX_LINKS_PER_DOMAIN = 2
 MAX_LINKBIO_DESTINATIONS = 30
 
 DEFAULT_HEADERS = {
@@ -279,6 +283,7 @@ def extract_outbound_links(
     direct_urls: list[str] = []
     linkbio_urls: list[str] = []
     seen_norm: set[str] = set()
+    domain_counts: dict[str, int] = {}
 
     for raw_candidate in (*prioritized, *regular):
         if len(direct_urls) + len(linkbio_urls) >= max_links:
@@ -296,24 +301,57 @@ def extract_outbound_links(
         if not ok or norm_direct is None:
             continue
         if norm_direct not in seen_norm:
+            target_host = extract_domain(norm_direct)
+            if domain_counts.get(target_host, 0) >= MAX_LINKS_PER_DOMAIN:
+                continue
+            domain_counts[target_host] = domain_counts.get(target_host, 0) + 1
             seen_norm.add(norm_direct)
             direct_urls.append(collapsed.strip())
 
     return direct_urls, linkbio_urls
 
 
+def extract_redirect_urls(redirect_chain: Iterable[str], source_domain: str) -> list[str]:
+    """Panen domain tujuan redirect (301/302) yang berbeda dari asal, tanpa blokir ISP/parkir/blacklist."""
+    collected: list[str] = []
+    seen_norm: set[str] = set()
+    for raw_url in redirect_chain:
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            continue
+        lowered_raw = raw_url.lower()
+        if any(sig in lowered_raw for sig in ISP_BLOCK_URL_SIGNATURES):
+            continue
+        if any(sig in lowered_raw for sig in PARKED_URL_SIGNATURES):
+            continue
+
+        collapsed = collapse_common_gambling_path(raw_url)
+        norm = normalize_url(collapsed)
+        if norm is None:
+            continue
+        host = extract_domain(norm)
+        if host == source_domain:
+            continue
+        if _host_matches(host, SKIP_OUTBOUND_DOMAINS) or is_blacklisted_domain(host):
+            continue
+        if norm not in seen_norm:
+            seen_norm.add(norm)
+            collected.append(collapsed.strip())
+    return collected
+
+
 async def _fetch_html_limited(
     client: httpx.AsyncClient,
     url: str,
-) -> tuple[str | None, str | None]:
-    """Ambil HTML dengan batas MAX_HTML_BYTES (anti-OOM) dan ikuti redirect."""
+) -> tuple[str | None, str | None, list[str]]:
+    """Ambil HTML dengan batas MAX_HTML_BYTES (anti-OOM) dan kembalikan (final_url, html, redirect_chain)."""
     try:
         async with client.stream("GET", url, follow_redirects=True) as response:
+            redirect_chain = [str(r.url) for r in response.history] + [str(response.url)]
             if response.status_code >= 400:
-                return str(response.url), None
+                return str(response.url), None, redirect_chain
             ct = response.headers.get("content-type", "").lower()
             if ct and not any(tok in ct for tok in ("html", "xhtml", "xml", "text/plain")):
-                return str(response.url), None
+                return str(response.url), None, redirect_chain
 
             chunks: list[bytes] = []
             total = 0
@@ -331,14 +369,14 @@ async def _fetch_html_limited(
 
             raw_bytes = b"".join(chunks)
             html = raw_bytes.decode(response.encoding or "utf-8", errors="replace")
-            return str(response.url), html
+            return str(response.url), html, redirect_chain
     except (httpx.HTTPError, UnicodeError, OSError):
-        return None, None
+        return None, None, []
 
 
 async def expand_linkbio_url(client: httpx.AsyncClient, url: str) -> list[str]:
     """Ekspansi shortener/redirect dan panen tautan keluar dari halaman link-in-bio."""
-    final_url, html = await _fetch_html_limited(client, url)
+    final_url, html, redirect_chain = await _fetch_html_limited(client, url)
     if not final_url:
         return []
 
@@ -348,6 +386,11 @@ async def expand_linkbio_url(client: httpx.AsyncClient, url: str) -> list[str]:
     def _add_target(candidate: str) -> None:
         if len(collected) >= MAX_LINKBIO_DESTINATIONS:
             return
+        lowered = candidate.lower()
+        if any(sig in lowered for sig in ISP_BLOCK_URL_SIGNATURES):
+            return
+        if any(sig in lowered for sig in PARKED_URL_SIGNATURES):
+            return
         collapsed = collapse_common_gambling_path(candidate)
         if is_linkbio_or_shortener(collapsed):
             return
@@ -355,11 +398,15 @@ async def expand_linkbio_url(client: httpx.AsyncClient, url: str) -> list[str]:
         if norm is None:
             return
         host = extract_domain(norm)
-        if _host_matches(host, SKIP_OUTBOUND_DOMAINS):
+        if _host_matches(host, SKIP_OUTBOUND_DOMAINS) or is_blacklisted_domain(host):
             return
         if norm not in seen_norm:
             seen_norm.add(norm)
             collected.append(collapsed.strip())
+
+    for hop_url in redirect_chain:
+        if not is_linkbio_or_shortener(hop_url):
+            _add_target(hop_url)
 
     if not is_linkbio_or_shortener(final_url):
         _add_target(final_url)
@@ -408,23 +455,28 @@ class SnowballWorker:
 
         try:
             async with self._semaphore:
-                final_url, html = await _fetch_html_limited(http_client, raw_url)
-                if not html or not final_url:
-                    await self._db.mark_snowball_done(url_id)
-                    return 0, 0
+                final_url, html, redirect_chain = await _fetch_html_limited(http_client, raw_url)
+                source_domain = extract_domain(normalized_url)
+                redirect_urls = extract_redirect_urls(redirect_chain, source_domain=source_domain)
 
-                direct_urls, linkbio_urls = extract_outbound_links(html, base_url=final_url)
+                if html and final_url:
+                    direct_urls, linkbio_urls = extract_outbound_links(html, base_url=final_url)
+                else:
+                    direct_urls, linkbio_urls = [], []
+
+                all_direct = list(dict.fromkeys([*redirect_urls, *direct_urls]))
                 expanded_targets: list[str] = []
                 for bio_url in linkbio_urls[:10]:
                     expanded_targets.extend(await expand_linkbio_url(http_client, bio_url))
 
-                inserted_snowball = await self._db.insert_urls(direct_urls, source="snowball")
+                inserted_snowball = await self._db.insert_urls(all_direct, source="snowball")
                 inserted_linkbio = await self._db.insert_urls(expanded_targets, source="linkbio")
                 await self._db.mark_snowball_done(url_id)
 
                 logger.info(
-                    "[SNOWBALL] %s -> outbound=%d (baru=%d) | linkbio=%d (baru=%d)",
+                    "[SNOWBALL] %s -> redirect=%d outbound=%d (baru=%d) | linkbio=%d (baru=%d)",
                     normalized_url,
+                    len(redirect_urls),
                     len(direct_urls),
                     inserted_snowball,
                     len(expanded_targets),

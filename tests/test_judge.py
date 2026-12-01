@@ -364,3 +364,132 @@ class TestAIVerdictParsingAndDecision:
         )
         with pytest.raises(ValueError):
             await classify_with_deepseek(FakeClient(), "deepseek-flash", "https://broken.xyz/", content)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_judge_skips_blacklisted_domain_before_fetch(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+        from src.config import Settings
+        from src.workers.judge import JudgeWorker
+
+        recorded: list[tuple[int, str, str | None]] = []
+
+        class FakeDB:
+            async def update_verdict(
+                self,
+                url_id: int,
+                status: str,
+                http_status: int | None = None,
+                ai_category: str | None = None,
+                ai_confidence: float | None = None,
+                ai_reason: str | None = None,
+                worker_id: str | None = None,
+            ) -> None:
+                recorded.append((url_id, status, ai_reason))
+
+        async def fail_if_called(*_args: object, **_kwargs: object) -> object:
+            raise AssertionError("fetch_and_prefilter tidak boleh dipanggil untuk domain blacklist")
+
+        monkeypatch.setattr(judge_module, "fetch_and_prefilter", fail_if_called)
+
+        settings = Settings(
+            database_url="postgresql://u:p@localhost/db",
+            db_pool_min=1,
+            db_pool_max=4,
+            deepseek_api_key="sk-test",
+            deepseek_base_url="https://api.deepseek.com/v1",
+            deepseek_model="deepseek-flash",
+            worker_id="laptop-1",
+            max_concurrency=2,
+            stale_lock_minutes=5,
+            dork_category="judol",
+            dork_engine="bing",
+            dork_delay_seconds=5.0,
+        )
+        worker = JudgeWorker(settings=settings, db=FakeDB())  # type: ignore[arg-type]
+        async with httpx.AsyncClient() as http_client:
+            status = await worker.process_item(
+                {"id": 99, "raw_url": "https://www.zhihu.com/question/1", "normalized_url": "zhihu.com/question/1"},
+                http_client,
+                None,  # type: ignore[arg-type]
+            )
+
+        assert status == STATUS_REJECTED_PREFILTER
+        assert recorded == [(99, STATUS_REJECTED_PREFILTER, "Domain blacklist: zhihu.com")]
+
+    @pytest.mark.asyncio
+    async def test_rate_limit_triggers_global_cooldown_callback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+        import openai
+        from src.config import Settings
+        from src.workers.judge import JudgeWorker
+
+        cooldown_triggered = False
+
+        async def raise_rate_limit(**_kwargs: object) -> object:
+            req = httpx.Request("POST", "https://api.deepseek.com/v1/chat/completions")
+            resp = httpx.Response(429, request=req)
+            raise openai.RateLimitError("Too Many Requests", response=resp, body=None)
+
+        class FakeCompletions:
+            create = staticmethod(raise_rate_limit)
+
+        class FakeChat:
+            completions = FakeCompletions()
+
+        class FakeClient:
+            chat = FakeChat()
+
+        settings = Settings(
+            database_url="postgresql://u:p@localhost/db",
+            db_pool_min=1,
+            db_pool_max=4,
+            deepseek_api_key="sk-test",
+            deepseek_base_url="https://api.deepseek.com/v1",
+            deepseek_model="deepseek-flash",
+            worker_id="laptop-1",
+            max_concurrency=2,
+            stale_lock_minutes=5,
+            dork_category="judol",
+            dork_engine="bing",
+            dork_delay_seconds=5.0,
+        )
+        worker = JudgeWorker(settings=settings, db=None)
+
+        def on_rl() -> None:
+            nonlocal cooldown_triggered
+            cooldown_triggered = True
+            worker._trigger_rate_limit_cooldown()
+
+        content = PageContent(
+            final_url="https://slot88.xyz/",
+            http_status=200,
+            title="Slot88",
+            meta_description="",
+            body_text="Daftar slot gacor deposit pulsa",
+        )
+        # Uji helper retry loop internal dengan cepat (mock sleep agar instan)
+        with pytest.raises(openai.RateLimitError):
+            import tenacity
+
+            monkeypatch.setattr(tenacity.nap.time, "sleep", lambda _s: None)
+            async def no_sleep(_s: float) -> None:
+                return None
+            # Override asyncio.sleep di tenacity
+            import tenacity._utils
+            _ = tenacity._utils
+            await classify_with_deepseek(
+                FakeClient(),  # type: ignore[arg-type]
+                "deepseek-flash",
+                "https://slot88.xyz/",
+                content,
+                on_rate_limit=on_rl,
+            )
+
+        assert cooldown_triggered is True
+        assert worker._rate_limit_until > 0.0

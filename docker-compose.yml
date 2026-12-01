@@ -22,9 +22,22 @@ x-worker-base: &worker-base
       max-file: "3"
 
 services:
+  certstream-server:
+    image: ghcr.io/d-rickyy-b/certstream-server-go:latest
+    profiles: ["certstream"]
+    restart: unless-stopped
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   certstream:
     <<: *worker-base
     profiles: ["certstream"]
+    depends_on:
+      - certstream-server
     command: ["python", "-m", "src.workers.certstream"]
 
   dork:
