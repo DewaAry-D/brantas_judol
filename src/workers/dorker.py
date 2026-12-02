@@ -23,6 +23,7 @@ CYCLE_COOLDOWN_SECONDS = 600.0
 HTTP_TIMEOUT_SECONDS = 15.0
 BING_PAGE_OFFSETS = (1, 11, 21)
 BING_NEGATIVE_OPERATORS = "-site:zhihu.com -site:microsoft.com"
+ALL_DORK_CATEGORIES = ("judol", "pinjol", "phishing", "defacement")
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -444,6 +445,16 @@ async def search_query(
     raise ValueError(f"DORK_ENGINE tidak dikenal: {engine!r}")
 
 
+def resolve_dork_categories(dork_category: str) -> tuple[str, ...]:
+    """Tentukan daftar kategori dork aktif; 'all' memutar keempat kategori bergantian."""
+    normalized = dork_category.lower().strip()
+    if normalized == "all":
+        return ALL_DORK_CATEGORIES
+    if normalized in DORK_QUERIES:
+        return (normalized,)
+    return ("judol",)
+
+
 class DorkerWorker:
     """Worker Stage 1: pencarian berkala sesuai DORK_CATEGORY dan DORK_ENGINE."""
 
@@ -465,66 +476,70 @@ class DorkerWorker:
             follow_redirects=True,
         )
 
-        category = self._settings.dork_category
+        categories = resolve_dork_categories(self._settings.dork_category)
         engine = self._settings.dork_engine
-        queries = list(DORK_QUERIES.get(category, DORK_QUERIES["judol"]))
+        total_queries = sum(len(DORK_QUERIES[cat]) for cat in categories)
 
         logger.info(
-            "DorkerWorker aktif (worker_id=%s, category=%s, engine=%s, queries=%d, delay=%.1fs)",
+            "DorkerWorker aktif (worker_id=%s, categories=%s, engine=%s, queries=%d, delay=%.1fs)",
             self._settings.worker_id,
-            category,
+            ",".join(categories),
             engine,
-            len(queries),
+            total_queries,
             self._settings.dork_delay_seconds,
         )
 
         cycle_idx = 0
         try:
             while not self._stop_event.is_set():
-                random.shuffle(queries)
                 first_offset = BING_PAGE_OFFSETS[cycle_idx % len(BING_PAGE_OFFSETS)]
-                for query in queries:
+                for active_category in categories:
                     if self._stop_event.is_set():
                         break
-                    try:
-                        raw_urls = await search_query(
-                            engine=engine,
-                            query=query,
-                            client=http_client,
-                            settings=self._settings,
-                            first=first_offset,
-                        )
-                        filtered = filter_dork_urls(raw_urls, category=category)
-                        inserted = await self._db.insert_urls(filtered, source="dork")
-                        page_info = f" first={first_offset}" if engine == "bing" else ""
-                        logger.info(
-                            "[DORK:%s/%s%s] query=%r -> hasil=%d | lolos=%d | baru=%d",
-                            category,
-                            engine,
-                            page_info,
-                            query[:48],
-                            len(raw_urls),
-                            len(filtered),
-                            inserted,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        logger.warning(
-                            "[DORK ERROR] query=%r (%s): %s",
-                            query[:48],
-                            type(exc).__name__,
-                            exc,
-                        )
+                    queries = list(DORK_QUERIES[active_category])
+                    random.shuffle(queries)
+                    for query in queries:
+                        if self._stop_event.is_set():
+                            break
+                        try:
+                            raw_urls = await search_query(
+                                engine=engine,
+                                query=query,
+                                client=http_client,
+                                settings=self._settings,
+                                first=first_offset,
+                            )
+                            filtered = filter_dork_urls(raw_urls, category=active_category)
+                            inserted = await self._db.insert_urls(filtered, source="dork")
+                            page_info = f" first={first_offset}" if engine == "bing" else ""
+                            logger.info(
+                                "[DORK:%s/%s%s] query=%r -> hasil=%d | lolos=%d | baru=%d",
+                                active_category,
+                                engine,
+                                page_info,
+                                query[:48],
+                                len(raw_urls),
+                                len(filtered),
+                                inserted,
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            logger.warning(
+                                "[DORK ERROR] query=%r (%s): %s",
+                                query[:48],
+                                type(exc).__name__,
+                                exc,
+                            )
 
-                    delay = self._settings.dork_delay_seconds + random.uniform(0.5, 1.5)
-                    await asyncio.sleep(delay)
+                        delay = self._settings.dork_delay_seconds + random.uniform(0.5, 1.5)
+                        await asyncio.sleep(delay)
 
                 cycle_idx += 1
                 if not self._stop_event.is_set():
                     logger.info(
-                        "[DORK] Siklus kategori %s selesai. Istirahat %.0fs...",
-                        category,
+                        "[DORK] Siklus kategori (%s) selesai. Istirahat %.0fs...",
+                        ",".join(categories),
                         CYCLE_COOLDOWN_SECONDS,
                     )
                     await asyncio.sleep(CYCLE_COOLDOWN_SECONDS)

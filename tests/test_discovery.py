@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import httpx
 import pytest
 
+from src.config import Settings, load_settings
+from src.db import Database
 from src.workers.certstream import (
     CertstreamHeartbeatTracker,
     clean_cert_domain,
@@ -12,13 +16,16 @@ from src.workers.certstream import (
     is_suspicious_domain,
 )
 from src.workers.dorker import (
+    ALL_DORK_CATEGORIES,
     CYCLE_COOLDOWN_SECONDS,
     DOMAIN_BLACKLIST,
     DORK_QUERIES,
+    DorkerWorker,
     build_bing_query,
     decode_bing_redirect_url,
     filter_dork_urls,
     parse_bing_html,
+    resolve_dork_categories,
     search_bing,
     search_searxng,
     search_serper,
@@ -292,3 +299,99 @@ class TestSnowballHelpers:
         ]
         harvested = extract_redirect_urls(chain, source_domain="induk.xyz")
         assert harvested == ["https://mirror-redirect.sbs/"]
+
+
+class TestDorkerRotation:
+    """Uji konfigurasi DORK_CATEGORY=all dan rotasi 4 kategori pada 1 proses DorkerWorker."""
+
+    def test_load_settings_accepts_all_and_rejects_invalid(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        empty_env = tmp_path / ".env"
+        empty_env.write_text("", encoding="utf-8")
+
+        monkeypatch.setenv("DORK_CATEGORY", "all")
+        loaded = load_settings(env_file=str(empty_env), override=False)
+        assert loaded.dork_category == "all"
+
+        monkeypatch.setenv("DORK_CATEGORY", "invalid_cat")
+        with pytest.raises(ValueError, match="DORK_CATEGORY tidak valid"):
+            load_settings(env_file=str(empty_env), override=False)
+
+    def test_resolve_dork_categories(self) -> None:
+        assert resolve_dork_categories("all") == ALL_DORK_CATEGORIES
+        assert resolve_dork_categories("pinjol") == ("pinjol",)
+        assert resolve_dork_categories("tidak_ada") == ("judol",)
+
+    @pytest.mark.asyncio
+    async def test_dorker_worker_rotates_all_categories(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.workers.dorker as dorker_mod
+
+        class FakeDB:
+            def __init__(self) -> None:
+                self.connected = False
+                self.closed = False
+                self.inserted_batches: list[list[tuple[str, str]]] = []
+
+            async def connect(self) -> None:
+                self.connected = True
+
+            async def close(self) -> None:
+                self.closed = True
+
+            async def insert_urls(self, urls: list[tuple[str, str]], source: str = "dork") -> int:
+                assert source == "dork"
+                self.inserted_batches.append(urls)
+                return len(urls)
+
+        seen_categories: list[str] = []
+        seen_queries: list[str] = []
+
+        # Batasi query tiap kategori agar test berjalan cepat.
+        sample_queries = {cat: [f"q-{cat}"] for cat in ALL_DORK_CATEGORIES}
+        monkeypatch.setattr(dorker_mod, "DORK_QUERIES", sample_queries)
+
+        async def fake_search_query(**kwargs) -> list[str]:
+            seen_queries.append(kwargs["query"])
+            return ["https://contoh-situs.xyz/promo"]
+
+        def fake_filter_dork_urls(urls: list[str], category: str) -> list[tuple[str, str]]:
+            seen_categories.append(category)
+            return [(f"contoh-{category}.xyz", f"https://contoh-{category}.xyz")]
+
+        monkeypatch.setattr(dorker_mod, "search_query", fake_search_query)
+        monkeypatch.setattr(dorker_mod, "filter_dork_urls", fake_filter_dork_urls)
+
+        fake_settings = Settings(
+            database_url="postgresql://user:pass@localhost/db",
+            db_pool_min=1,
+            db_pool_max=2,
+            deepseek_api_key="dummy",
+            deepseek_base_url="http://localhost:20128/v1",
+            deepseek_model="dummy-model",
+            worker_id="laptop-4",
+            max_concurrency=3,
+            stale_lock_minutes=5,
+            dork_category="all",
+            dork_engine="bing",
+            dork_delay_seconds=0.5,
+        )
+        fake_db = FakeDB()
+        worker = DorkerWorker(settings=fake_settings, db=cast(Database, fake_db))
+
+        async def fake_sleep(seconds: float) -> None:
+            # Hentikan loop begitu masuk cooldown akhir siklus pertama.
+            if seconds == CYCLE_COOLDOWN_SECONDS:
+                worker._stop_event.set()
+
+        monkeypatch.setattr(dorker_mod.asyncio, "sleep", fake_sleep)
+
+        await worker.run()
+
+        assert fake_db.connected is True
+        assert fake_db.closed is True
+        assert seen_categories == list(ALL_DORK_CATEGORIES)
+        assert seen_queries == [f"q-{cat}" for cat in ALL_DORK_CATEGORIES]
+        assert len(fake_db.inserted_batches) == 4

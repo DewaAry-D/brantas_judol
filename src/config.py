@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
-VALID_DORK_CATEGORIES = frozenset({"judol", "pinjol", "phishing", "defacement"})
+VALID_DORK_CATEGORIES = frozenset({"judol", "pinjol", "phishing", "defacement", "all"})
 VALID_DORK_ENGINES = frozenset({"duckduckgo", "bing", "searxng", "serper"})
 
 
