@@ -69,6 +69,9 @@ class TestCertstreamFilter:
             "mail.maxwin88.xyz",
             "app.github.io",
             "ib.bri.co.id",
+            "slotgacor88.cn",
+            "toto88.ru",
+            "pinjolcepat.jp",
         ],
     )
     def test_benign_or_infra_domains_rejected(self, domain: str) -> None:
@@ -99,6 +102,20 @@ class TestCertstreamFilter:
         }
         urls = extract_domains_from_message(message)
         assert urls == ["https://slotgacor88.xyz"]
+
+    def test_extract_domains_from_dns_entries_message(self) -> None:
+        message = {
+            "message_type": "dns_entries",
+            "data": [
+                "*.maxwin777.xyz",
+                "maxwin777.xyz",
+                "slotgacor88.cn",
+                "cpanel.slot88.xyz",
+                "tokobudi.id",
+            ],
+        }
+        urls = extract_domains_from_message(message)
+        assert urls == ["https://maxwin777.xyz"]
 
 
 class TestDorkerHelpers:

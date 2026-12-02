@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -110,6 +110,7 @@ class ClaimRequest(BaseModel):
 
     claimer: str = Field(..., min_length=1, max_length=64)
     limit: int = Field(default=20, ge=1, le=20)
+    order: Literal["oldest", "newest"] = "oldest"
 
     @field_validator("claimer")
     @classmethod
@@ -218,10 +219,12 @@ def create_app(
         rows = await database.claim_batch_for_submit(
             claimer=payload.claimer,
             limit=payload.limit,
+            sort_order=payload.order,
         )
         items, copy_text = _enrich_claimed_items(rows)
         return {
             "claimer": payload.claimer,
+            "order": payload.order,
             "count": len(items),
             "items": items,
             "copy_text": copy_text,

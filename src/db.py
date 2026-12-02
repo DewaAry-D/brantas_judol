@@ -313,12 +313,15 @@ class Database:
         self,
         claimer: str,
         limit: int = 20,
+        sort_order: str = "oldest",
     ) -> list[dict[str, Any]]:
         """Kunci maksimal 20 URL READY_TO_SUBMIT menjadi CLAIMED atas nama petugas piket."""
         if limit <= 0:
             return []
+        if sort_order not in {"oldest", "newest"}:
+            raise ValueError(f"sort_order tidak valid: {sort_order}")
 
-        query = """
+        query_oldest = """
             WITH picked AS (
                 SELECT id
                 FROM urls
@@ -335,9 +338,29 @@ class Database:
             WHERE u.id = picked.id
             RETURNING u.id, u.normalized_url, u.raw_url, u.source, u.ai_category, u.ai_confidence, u.ai_reason
         """
+        query_newest = """
+            WITH picked AS (
+                SELECT id
+                FROM urls
+                WHERE status = 'READY_TO_SUBMIT'
+                ORDER BY id DESC
+                LIMIT $2
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE urls AS u
+            SET status = 'CLAIMED',
+                locked_by = $1,
+                locked_at = NOW()
+            FROM picked
+            WHERE u.id = picked.id
+            RETURNING u.id, u.normalized_url, u.raw_url, u.source, u.ai_category, u.ai_confidence, u.ai_reason
+        """
+        query = query_newest if sort_order == "newest" else query_oldest
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(query, claimer, limit)
-            return [dict(row) for row in rows]
+            result = [dict(row) for row in rows]
+            result.sort(key=lambda r: int(r["id"]), reverse=(sort_order == "newest"))
+            return result
 
     async def get_claimed_by_user(self, claimer: str) -> list[dict[str, Any]]:
         """Ambil daftar URL yang sedang berstatus CLAIMED oleh petugas tertentu."""

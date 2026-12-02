@@ -76,17 +76,26 @@ class FakeDatabase:
     async def health_check(self) -> bool:
         return True
 
-    async def claim_batch_for_submit(self, claimer: str, limit: int = 20) -> list[dict[str, Any]]:
+    async def claim_batch_for_submit(
+        self,
+        claimer: str,
+        limit: int = 20,
+        sort_order: str = "oldest",
+    ) -> list[dict[str, Any]]:
+        if sort_order not in {"oldest", "newest"}:
+            raise ValueError(f"sort_order tidak valid: {sort_order}")
+        candidates = sorted(
+            (row for row in self.rows if row["status"] == STATUS_READY_TO_SUBMIT),
+            key=lambda r: int(r["id"]),
+            reverse=(sort_order == "newest"),
+        )
         claimed: list[dict[str, Any]] = []
         now = datetime.now(timezone.utc)
-        for row in self.rows:
-            if len(claimed) >= limit:
-                break
-            if row["status"] == STATUS_READY_TO_SUBMIT:
-                row["status"] = STATUS_CLAIMED
-                row["locked_by"] = claimer
-                row["locked_at"] = now
-                claimed.append(dict(row))
+        for row in candidates[:limit]:
+            row["status"] = STATUS_CLAIMED
+            row["locked_by"] = claimer
+            row["locked_at"] = now
+            claimed.append(dict(row))
         return claimed
 
     async def get_claimed_by_user(self, claimer: str) -> list[dict[str, Any]]:
@@ -248,6 +257,7 @@ class TestDashboardEndpoints:
             home = client.get("/")
             assert home.status_code == 200
             assert "Ambil &amp; Copy 20 Link" in home.text
+            assert "claim-order" in home.text
             assert "Tandai Selesai (SUBMITTED)" in home.text
             assert "Kembalikan ke Antrean" in home.text
 
@@ -289,6 +299,36 @@ class TestDashboardEndpoints:
             by_status = stats_resp.json()["by_status"]
             assert by_status[STATUS_SUBMITTED] == 1
             assert by_status[STATUS_READY_TO_SUBMIT] == 2
+
+    def test_claim_order_newest_vs_oldest_and_validation(self) -> None:
+        db = FakeDatabase()
+        app = create_app(db=db, settings=_test_settings())  # type: ignore[arg-type]
+        with TestClient(app) as client:
+            invalid_order = client.post(
+                "/api/claim",
+                json={"claimer": "petugas-1", "limit": 2, "order": "random"},
+            )
+            assert invalid_order.status_code == 422
+
+            newest_resp = client.post(
+                "/api/claim",
+                json={"claimer": "petugas-1", "limit": 2, "order": "newest"},
+            )
+            assert newest_resp.status_code == 200
+            newest_payload = newest_resp.json()
+            assert newest_payload["order"] == "newest"
+            assert [item["id"] for item in newest_payload["items"]] == [3, 2]
+            assert newest_payload["copy_text"] == "https://blokir.sbs\nhttp://pinjolcepat.top/daftar"
+
+            oldest_resp = client.post(
+                "/api/claim",
+                json={"claimer": "petugas-2", "limit": 1, "order": "oldest"},
+            )
+            assert oldest_resp.status_code == 200
+            oldest_payload = oldest_resp.json()
+            assert oldest_payload["order"] == "oldest"
+            assert [item["id"] for item in oldest_payload["items"]] == [1]
+            assert oldest_payload["copy_text"] == "https://slot88.xyz"
 
     def test_writeup_export_json_and_markdown(self) -> None:
         db = FakeDatabase()

@@ -20,7 +20,7 @@ from src.normalizer import normalize_url
 logger = logging.getLogger(__name__)
 
 DEFAULT_CERTSTREAM_URL = "wss://certstream.calidog.io/"
-BATCH_SIZE = 25
+BATCH_SIZE = 100
 FLUSH_INTERVAL_SECONDS = 3.0
 RECONNECT_DELAY_SECONDS = 5.0
 MAX_SEEN_CACHE = 20_000
@@ -176,6 +176,15 @@ EXCLUDED_BASE_DOMAINS = (
 _STRONG_RE = re.compile("|".join(re.escape(k) for k in STRONG_KEYWORDS))
 _MEDIUM_RE = re.compile("|".join(re.escape(k) for k in MEDIUM_KEYWORDS))
 _NUMBER_RE = re.compile("|".join(re.escape(k) for k in NUMBER_SIGNALS))
+_ANY_KEYWORD_RE = re.compile(
+    "|".join(re.escape(k) for k in (*STRONG_KEYWORDS, *MEDIUM_KEYWORDS))
+)
+
+FOREIGN_CCTLD_SUFFIXES = (
+    ".cn", ".ru", ".ua", ".fr", ".it", ".de", ".uk", ".pl", ".br",
+    ".es", ".pt", ".nl", ".se", ".tr", ".vn", ".th", ".bd", ".in",
+    ".gr", ".mx", ".ar", ".cl", ".pe", ".za", ".jp", ".kr",
+)
 
 
 def _is_excluded_infra_host(domain: str) -> bool:
@@ -208,10 +217,28 @@ def clean_cert_domain(raw_domain: str) -> str | None:
     return domain
 
 
+def _fast_clean_domain(raw_domain: str) -> str | None:
+    """Pembersihan string super ringan TANPA normalize_url untuk pre-screening."""
+    if not isinstance(raw_domain, str):
+        return None
+    domain = raw_domain.strip().lower().rstrip(".")
+    if domain.startswith("*."):
+        domain = domain[2:]
+    if not domain or "*" in domain or "." not in domain or " " in domain:
+        return None
+    if domain.endswith(FOREIGN_CCTLD_SUFFIXES) or _is_excluded_infra_host(domain):
+        return None
+    return domain
+
+
 def is_suspicious_domain(domain: str) -> bool:
-    """Saring domain baru dari CT Logs menggunakan filter kata kunci 2-lapis dan TLD target."""
-    cleaned = clean_cert_domain(domain)
+    """Cek kata kunci murah dulu; tidak perlu panggil normalize_url berulang."""
+    cleaned = _fast_clean_domain(domain)
     if cleaned is None:
+        return False
+
+    # 99%+ domain langsung gugur di sini dalam mikrodetik
+    if not _ANY_KEYWORD_RE.search(cleaned):
         return False
 
     if _STRONG_RE.search(cleaned):
@@ -229,20 +256,28 @@ def is_suspicious_domain(domain: str) -> bool:
 
 
 def extract_domains_from_message(message: dict[str, Any]) -> list[str]:
-    """Ekstrak URL https:// tervalidasi dari payload event certificate_update Certstream."""
-    if not isinstance(message, dict) or message.get("message_type") != "certificate_update":
+    """Dukung endpoint /domains-only (dns_entries) maupun / (certificate_update)."""
+    if not isinstance(message, dict):
         return []
 
-    all_domains = message.get("data", {}).get("leaf_cert", {}).get("all_domains", [])
+    msg_type = message.get("message_type")
+    if msg_type == "dns_entries":
+        all_domains = message.get("data", [])
+    elif msg_type == "certificate_update":
+        all_domains = message.get("data", {}).get("leaf_cert", {}).get("all_domains", [])
+    else:
+        return []
+
     if not isinstance(all_domains, list):
         return []
 
     seen: set[str] = set()
     urls: list[str] = []
     for raw_domain in all_domains:
-        cleaned = clean_cert_domain(raw_domain)
+        cleaned = _fast_clean_domain(raw_domain)
         if cleaned is None or not is_suspicious_domain(cleaned):
             continue
+        # normalize_url HANYA dipanggil untuk <1% domain yang lolos filter
         candidate_url = f"https://{cleaned}"
         normalized = normalize_url(candidate_url)
         if normalized and normalized not in seen:
@@ -304,7 +339,10 @@ class CertstreamWorker:
         def on_message(message: dict[str, Any], context: Any) -> None:
             if self._stop_event.is_set():
                 raise SystemExit(0)
-            if not isinstance(message, dict) or message.get("message_type") != "certificate_update":
+            if not isinstance(message, dict) or message.get("message_type") not in (
+                "certificate_update",
+                "dns_entries",
+            ):
                 return
 
             urls = extract_domains_from_message(message)

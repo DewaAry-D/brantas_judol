@@ -246,6 +246,11 @@
           <option value="10">10 Link</option>
           <option value="5">5 Link</option>
         </select>
+        <label class="muted" for="claim-order">Urutan:</label>
+        <select id="claim-order">
+          <option value="oldest" selected>Terlama</option>
+          <option value="newest">Terbaru</option>
+        </select>
         <button class="btn btn-primary" id="btn-claim">Ambil &amp; Copy 20 Link</button>
         <button class="btn btn-ghost" id="btn-recopy">Copy Ulang</button>
         <button class="btn btn-success" id="btn-submit" disabled>Tandai Selesai (SUBMITTED)</button>
@@ -313,6 +318,7 @@
   <script>
     const claimerInput = document.getElementById("claimer-input");
     const batchLimit = document.getElementById("batch-limit");
+    const claimOrder = document.getElementById("claim-order");
     const btnClaim = document.getElementById("btn-claim");
     const btnRecopy = document.getElementById("btn-recopy");
     const btnSubmit = document.getElementById("btn-submit");
@@ -329,6 +335,13 @@
     if (savedClaimer) {
       claimerInput.value = savedClaimer;
     }
+    const savedClaimOrder = localStorage.getItem("imphnen_claim_order");
+    if (savedClaimOrder === "oldest" || savedClaimOrder === "newest") {
+      claimOrder.value = savedClaimOrder;
+    }
+    claimOrder.addEventListener("change", () => {
+      localStorage.setItem("imphnen_claim_order", claimOrder.value);
+    });
     claimerInput.addEventListener("change", () => {
       localStorage.setItem("imphnen_claimer", getClaimer());
       loadClaimed();
@@ -465,13 +478,16 @@
     btnClaim.addEventListener("click", async () => {
       const claimer = getClaimer();
       const limit = Number(batchLimit.value || 20);
+      const order = claimOrder.value === "newest" ? "newest" : "oldest";
+      const orderLabel = order === "newest" ? "terbaru" : "terlama";
       localStorage.setItem("imphnen_claimer", claimer);
+      localStorage.setItem("imphnen_claim_order", order);
       btnClaim.disabled = true;
       try {
         const res = await fetch("/api/claim", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ claimer, limit }),
+          body: JSON.stringify({ claimer, limit, order }),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -485,8 +501,8 @@
           const copied = await copyToClipboard(data.copy_text || "");
           showToast(
             copied
-              ? `${data.count} link dikunci & tersalin ke clipboard!`
-              : `${data.count} link dikunci (klik Copy Ulang jika clipboard diblokir).`
+              ? `${data.count} link (${orderLabel}) dikunci & tersalin ke clipboard!`
+              : `${data.count} link (${orderLabel}) dikunci (klik Copy Ulang jika clipboard diblokir).`
           );
           startCooldown(3);
         }
