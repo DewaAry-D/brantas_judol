@@ -18,6 +18,7 @@ if (!fs.existsSync(logsDir)) {
 
 function resolvePython() {
   const candidates = [
+    path.join(__dirname, ".venv", "Scripts", "pythonw.exe"),
     path.join(__dirname, ".venv", "Scripts", "python.exe"),
     path.join(__dirname, ".venv", "bin", "python"),
   ];
@@ -26,7 +27,7 @@ function resolvePython() {
       return candidate;
     }
   }
-  return process.platform === "win32" ? "python" : "python3";
+  return process.platform === "win32" ? "pythonw" : "python3";
 }
 
 const pythonBin = resolvePython();
@@ -38,6 +39,7 @@ function makeApp(name, moduleName) {
     interpreter: "none",
     args: `-m ${moduleName}`,
     cwd: __dirname,
+    windowsHide: true,
     autorestart: true,
     exp_backoff_restart_delay: 2000,
     max_memory_restart: "450M",
