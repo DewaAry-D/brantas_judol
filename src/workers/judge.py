@@ -189,7 +189,11 @@ def extract_page_content(
         title = _clean_text(soup.title.string)[:200]
 
     meta_description = ""
-    for attrs in ({"name": re.compile(r"^description$", re.I)}, {"property": re.compile(r"^og:description$", re.I)}):
+    meta_attrs: tuple[dict[str, Any], ...] = (
+        {"name": re.compile(r"^description$", re.I)},
+        {"property": re.compile(r"^og:description$", re.I)},
+    )
+    for attrs in meta_attrs:
         meta_tag = soup.find("meta", attrs=attrs)
         if meta_tag and meta_tag.get("content"):
             meta_description = _clean_text(str(meta_tag["content"]))[:300]
@@ -334,6 +338,7 @@ async def _fetch_with_curl_cffi(url: str) -> tuple[int, str, str, str] | None:
 async def fetch_and_prefilter(client: httpx.AsyncClient, url: str) -> PrefilterResult:
     """Ambil halaman via httpx streaming (anti-OOM), dengan fallback curl_cffi untuk HTTP 403."""
     retry_with_curl = False
+    html = ""
     try:
         async with client.stream("GET", url, follow_redirects=True) as response:
             http_status = response.status_code

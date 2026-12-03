@@ -1,0 +1,11 @@
+pm2 start ecosystem.config.js
+
+# Tambah 50 instance judge (judge-2 sampai judge-100)
+for i in {2..50}; do
+    pm2 start ./.venv/Scripts/pythonw.exe --name "judge-$i" --interpreter none -- -m src.workers.judge
+done
+
+# Tambah 50 instance snowball (snowball-2 sampai snowball-100)
+for i in {2..50}; do
+    pm2 start ./.venv/Scripts/pythonw.exe --name "snowball-$i" --interpreter none -- -m src.workers.snowball
+done

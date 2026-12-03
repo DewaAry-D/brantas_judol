@@ -475,9 +475,8 @@ class TestAIVerdictParsingAndDecision:
         )
         # Uji helper retry loop internal dengan cepat (mock sleep agar instan)
         with pytest.raises(openai.RateLimitError):
-            import tenacity
-
-            monkeypatch.setattr(tenacity.nap.time, "sleep", lambda _s: None)
+            import time
+            monkeypatch.setattr(time, "sleep", lambda _s: None)
             async def no_sleep(_s: float) -> None:
                 return None
             # Override asyncio.sleep di tenacity
