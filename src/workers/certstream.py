@@ -15,6 +15,7 @@ import certstream
 
 from src.config import Settings, settings as default_settings
 from src.db import Database
+from src.domain_policy import host_matches
 from src.normalizer import normalize_url
 
 logger = logging.getLogger(__name__)
@@ -149,36 +150,42 @@ CHEAP_TLDS = (
 
 EXCLUDED_HOST_PREFIXES = ("cpanel.", "webmail.", "mail.", "autodiscover.")
 
-EXCLUDED_BASE_DOMAINS = (
-    "cloudfront.net",
-    "amazonaws.com",
-    "googleusercontent.com",
-    "azurewebsites.net",
-    "fastly.net",
-    "akamaized.net",
-    "github.io",
-    "cloudflare.net",
-    "wordpress.com",
-    "googleapis.com",
-    "apple.com",
-    "microsoft.com",
-    "google.com",
-    "facebook.com",
-    "instagram.com",
-    "tiktok.com",
-    "youtube.com",
-    "bri.co.id",
-    "bca.co.id",
-    "bankmandiri.co.id",
-    "bni.co.id",
+EXCLUDED_BASE_DOMAINS = frozenset(
+    {
+        "cloudfront.net",
+        "amazonaws.com",
+        "googleusercontent.com",
+        "azurewebsites.net",
+        "fastly.net",
+        "akamaized.net",
+        "github.io",
+        "cloudflare.net",
+        "wordpress.com",
+        "googleapis.com",
+        "apple.com",
+        "microsoft.com",
+        "google.com",
+        "facebook.com",
+        "instagram.com",
+        "tiktok.com",
+        "youtube.com",
+        "bri.co.id",
+        "bca.co.id",
+        "bankmandiri.co.id",
+        "bni.co.id",
+    }
 )
 
 _STRONG_RE = re.compile("|".join(re.escape(k) for k in STRONG_KEYWORDS))
 _MEDIUM_RE = re.compile("|".join(re.escape(k) for k in MEDIUM_KEYWORDS))
 _NUMBER_RE = re.compile("|".join(re.escape(k) for k in NUMBER_SIGNALS))
-_ANY_KEYWORD_RE = re.compile(
-    "|".join(re.escape(k) for k in (*STRONG_KEYWORDS, *MEDIUM_KEYWORDS))
-)
+
+_all_keywords_sorted = sorted(set((*STRONG_KEYWORDS, *MEDIUM_KEYWORDS)), key=len)
+_minimal_any_keywords: list[str] = []
+for _kw in _all_keywords_sorted:
+    if not any(prev in _kw for prev in _minimal_any_keywords):
+        _minimal_any_keywords.append(_kw)
+_ANY_KEYWORD_RE = re.compile("|".join(re.escape(k) for k in _minimal_any_keywords))
 
 FOREIGN_CCTLD_SUFFIXES = (
     ".cn", ".ru", ".ua", ".fr", ".it", ".de", ".uk", ".pl", ".br",
@@ -190,7 +197,7 @@ FOREIGN_CCTLD_SUFFIXES = (
 def _is_excluded_infra_host(domain: str) -> bool:
     if domain.startswith(EXCLUDED_HOST_PREFIXES):
         return True
-    return any(domain == base or domain.endswith(f".{base}") for base in EXCLUDED_BASE_DOMAINS)
+    return host_matches(domain, EXCLUDED_BASE_DOMAINS)
 
 
 def clean_cert_domain(raw_domain: str) -> str | None:
@@ -231,16 +238,7 @@ def _fast_clean_domain(raw_domain: str) -> str | None:
     return domain
 
 
-def is_suspicious_domain(domain: str) -> bool:
-    """Cek kata kunci murah dulu; tidak perlu panggil normalize_url berulang."""
-    cleaned = _fast_clean_domain(domain)
-    if cleaned is None:
-        return False
-
-    # 99%+ domain langsung gugur di sini dalam mikrodetik
-    if not _ANY_KEYWORD_RE.search(cleaned):
-        return False
-
+def _is_suspicious_cleaned_domain(cleaned: str) -> bool:
     if _STRONG_RE.search(cleaned):
         return True
 
@@ -253,6 +251,21 @@ def is_suspicious_domain(domain: str) -> bool:
 
     number_hits = set(_NUMBER_RE.findall(cleaned))
     return len(medium_hits | number_hits) >= 2
+
+
+def is_suspicious_domain(domain: str) -> bool:
+    """Cek kata kunci murah dulu; tidak perlu panggil normalize_url berulang."""
+    if not isinstance(domain, str):
+        return False
+    lowered = domain.strip().lower()
+    if not lowered or not _ANY_KEYWORD_RE.search(lowered):
+        return False
+
+    cleaned = _fast_clean_domain(lowered)
+    if cleaned is None:
+        return False
+
+    return _is_suspicious_cleaned_domain(cleaned)
 
 
 def extract_domains_from_message(message: dict[str, Any]) -> list[str]:
@@ -274,8 +287,14 @@ def extract_domains_from_message(message: dict[str, Any]) -> list[str]:
     seen: set[str] = set()
     urls: list[str] = []
     for raw_domain in all_domains:
-        cleaned = _fast_clean_domain(raw_domain)
-        if cleaned is None or not is_suspicious_domain(cleaned):
+        if not isinstance(raw_domain, str):
+            continue
+        lowered = raw_domain.strip().lower()
+        # 99%+ domain langsung gugur di sini dalam satu C-regex scan
+        if not lowered or not _ANY_KEYWORD_RE.search(lowered):
+            continue
+        cleaned = _fast_clean_domain(lowered)
+        if cleaned is None or not _is_suspicious_cleaned_domain(cleaned):
             continue
         # normalize_url HANYA dipanggil untuk <1% domain yang lolos filter
         candidate_url = f"https://{cleaned}"
@@ -390,6 +409,13 @@ class CertstreamWorker:
             daemon=True,
         )
         thread.start()
+        if self._certstream_url.startswith(("ws://", "wss://")) and not self._certstream_url.rstrip("/").endswith(
+            "/domains-only"
+        ):
+            logger.warning(
+                "CERTSTREAM_URL (%s) belum memakai /domains-only; pertimbangkan /domains-only untuk CPU & bandwidth jauh lebih ringan.",
+                self._certstream_url,
+            )
         logger.info("CertstreamWorker aktif (worker_id=%s)", self._settings.worker_id)
 
         batch: list[str] = []

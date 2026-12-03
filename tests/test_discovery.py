@@ -10,14 +10,18 @@ import pytest
 from src.config import Settings, load_settings
 from src.db import Database
 from src.domain_policy import (
+    DOMAIN_BLACKLIST,
     LINKBIO_DOMAINS,
+    host_matches,
     is_blacklisted_domain,
     is_gov_edu_domain,
     is_judge_blocked_domain,
     is_linkbio_domain,
 )
 from src.workers.certstream import (
+    STRONG_KEYWORDS,
     CertstreamHeartbeatTracker,
+    _ANY_KEYWORD_RE,
     clean_cert_domain,
     extract_domains_from_message,
     is_suspicious_domain,
@@ -131,6 +135,12 @@ class TestCertstreamFilter:
         }
         urls = extract_domains_from_message(message)
         assert urls == ["https://maxwin777.xyz"]
+
+    def test_minimal_any_keyword_prefilter_preserves_all_strong_keywords(self) -> None:
+        for kw in STRONG_KEYWORDS:
+            candidate = f"{kw}.com"
+            assert _ANY_KEYWORD_RE.search(candidate) is not None, f"{kw} terlewat oleh _ANY_KEYWORD_RE"
+            assert is_suspicious_domain(candidate) is True, f"{candidate} gagal lolos is_suspicious_domain"
 
 
 class TestDorkerHelpers:
@@ -249,6 +259,15 @@ class TestDorkerHelpers:
         assert "https://desa-maju.desa.id/maxwin" in filtered_deface
         assert "https://kampus.edu/slot" in filtered_deface
 
+    def test_host_matches_exact_subdomain_and_negative_partial(self) -> None:
+        assert host_matches("zhihu.com", DOMAIN_BLACKLIST) is True
+        assert host_matches("sub.zhihu.com", DOMAIN_BLACKLIST) is True
+        assert host_matches("a.b.support.microsoft.com", DOMAIN_BLACKLIST) is True
+        assert host_matches("shop.shopee.co.id", DOMAIN_BLACKLIST) is True
+        assert host_matches("evilzhihu.com", DOMAIN_BLACKLIST) is False
+        assert host_matches("notmicrosoft.com", DOMAIN_BLACKLIST) is False
+        assert host_matches("", DOMAIN_BLACKLIST) is False
+
     def test_decode_bing_redirect_and_parse_html(self) -> None:
         bing_href = "https://www.bing.com/ck/a?!&&p=123&u=a1aHR0cHM6Ly9zbG90ODgueHl6L2RhZnRhcg&ntb=1"
         assert decode_bing_redirect_url(bing_href) == "https://slot88.xyz/daftar"
@@ -298,6 +317,9 @@ class TestSnowballHelpers:
         )
         assert extract_meta_refresh_url(html, "https://asal.xyz/") == "https://mirror1.xyz/daftar"
         assert extract_js_redirect_urls(html, "https://asal.xyz/") == ["https://mirror2.top/masuk"]
+        direct_meta, _ = extract_outbound_links(html, base_url="https://asal.xyz/")
+        assert "https://mirror1.xyz/" in direct_meta
+        assert "https://mirror2.top/" in direct_meta
 
     def test_extract_outbound_links_separates_direct_and_linkbio(self) -> None:
         html = """

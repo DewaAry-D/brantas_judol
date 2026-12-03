@@ -366,31 +366,46 @@ def evaluate_http_response(
     )
 
 
-async def _fetch_with_curl_cffi(url: str) -> tuple[int, str, str, str] | None:
+async def _fetch_with_curl_cffi(
+    url: str,
+    curl_session: Any | None = None,
+) -> tuple[int, str, str, str] | None:
     """Fallback HTTP via curl_cffi impersonate Chrome saat httpx terkena HTTP 403."""
-    if CurlAsyncSession is None:
+    if curl_session is None and CurlAsyncSession is None:
         return None
     try:
-        async with CurlAsyncSession(impersonate="chrome") as session:
-            resp = await session.get(
+        if curl_session is not None:
+            resp = await curl_session.get(
                 url,
                 timeout=HTTP_TIMEOUT_SECONDS,
                 allow_redirects=True,
                 max_redirects=5,
             )
-            content_type = ""
-            if resp.headers:
-                content_type = str(resp.headers.get("content-type", "") or resp.headers.get("Content-Type", ""))
-            raw_bytes = resp.content[:MAX_HTML_BYTES] if isinstance(resp.content, (bytes, bytearray)) else b""
-            encoding = getattr(resp, "encoding", None) or "utf-8"
-            html = raw_bytes.decode(encoding, errors="replace")
-            return int(resp.status_code), str(resp.url), content_type, html
+        else:
+            async with CurlAsyncSession(impersonate="chrome") as session:
+                resp = await session.get(
+                    url,
+                    timeout=HTTP_TIMEOUT_SECONDS,
+                    allow_redirects=True,
+                    max_redirects=5,
+                )
+        content_type = ""
+        if resp.headers:
+            content_type = str(resp.headers.get("content-type", "") or resp.headers.get("Content-Type", ""))
+        raw_bytes = resp.content[:MAX_HTML_BYTES] if isinstance(resp.content, (bytes, bytearray)) else b""
+        encoding = getattr(resp, "encoding", None) or "utf-8"
+        html = raw_bytes.decode(encoding, errors="replace")
+        return int(resp.status_code), str(resp.url), content_type, html
     except Exception as exc:
         logger.debug("[CURL_CFFI FALLBACK ERROR] %s: %s", url, exc)
         return None
 
 
-async def fetch_and_prefilter(client: httpx.AsyncClient, url: str) -> PrefilterResult:
+async def fetch_and_prefilter(
+    client: httpx.AsyncClient,
+    url: str,
+    curl_session: Any | None = None,
+) -> PrefilterResult:
     """Ambil halaman via httpx streaming (anti-OOM), dengan fallback curl_cffi untuk HTTP 403."""
     retry_with_curl = False
     html = ""
@@ -455,7 +470,10 @@ async def fetch_and_prefilter(client: httpx.AsyncClient, url: str) -> PrefilterR
                 html = raw_bytes.decode(encoding, errors="replace")
 
         if retry_with_curl:
-            fallback = await _fetch_with_curl_cffi(url)
+            if curl_session is not None:
+                fallback = await _fetch_with_curl_cffi(url, curl_session=curl_session)
+            else:
+                fallback = await _fetch_with_curl_cffi(url)
             if fallback is not None:
                 fb_status, fb_url, fb_ct, fb_html = fallback
                 if fb_status < 400:
@@ -727,6 +745,7 @@ class JudgeWorker:
         item: dict[str, Any],
         http_client: httpx.AsyncClient,
         ai_client: openai.AsyncOpenAI,
+        curl_session: Any | None = None,
     ) -> str:
         """Proses satu URL dari antrean PROCESSING menjadi verdict akhir."""
         url_id = int(item["id"])
@@ -747,7 +766,10 @@ class JudgeWorker:
             return STATUS_REJECTED_PREFILTER
 
         async with self._semaphore:
-            prefilter = await fetch_and_prefilter(http_client, raw_url)
+            if curl_session is not None:
+                prefilter = await fetch_and_prefilter(http_client, raw_url, curl_session=curl_session)
+            else:
+                prefilter = await fetch_and_prefilter(http_client, raw_url)
             if not prefilter.passed or prefilter.content is None:
                 status = prefilter.status or STATUS_REJECTED_PREFILTER
                 await self._db.update_verdict(
@@ -872,6 +894,7 @@ class JudgeWorker:
             follow_redirects=True,
             max_redirects=5,
         )
+        curl_session = CurlAsyncSession(impersonate="chrome") if CurlAsyncSession is not None else None
         ai_client = openai.AsyncOpenAI(
             api_key=api_key,
             base_url=self._settings.deepseek_base_url,
@@ -900,7 +923,7 @@ class JudgeWorker:
                         continue
 
                     results = await asyncio.gather(
-                        *(self.process_item(item, http_client, ai_client) for item in batch),
+                        *(self.process_item(item, http_client, ai_client, curl_session=curl_session) for item in batch),
                         return_exceptions=True,
                     )
                     for item, result in zip(batch, results):
@@ -921,6 +944,8 @@ class JudgeWorker:
             recovery_task.cancel()
             await asyncio.gather(recovery_task, return_exceptions=True)
             await http_client.aclose()
+            if curl_session is not None:
+                await curl_session.close()
             await ai_client.close()
             await self._db.close()
             logger.info("JudgeWorker berhenti dengan rapi.")

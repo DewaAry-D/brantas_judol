@@ -116,12 +116,17 @@ def is_linkbio_or_shortener(url: str) -> bool:
     return is_linkbio_domain(host)
 
 
-def extract_meta_refresh_url(html: str, base_url: str) -> str | None:
+def extract_meta_refresh_url(
+    html: str,
+    base_url: str,
+    soup: BeautifulSoup | None = None,
+) -> str | None:
     """Ekstrak URL tujuan dari tag <meta http-equiv='refresh'>."""
-    try:
-        soup = BeautifulSoup(html, "lxml")
-    except Exception:
-        soup = BeautifulSoup(html, "html.parser")
+    if soup is None:
+        try:
+            soup = BeautifulSoup(html, "lxml")
+        except Exception:
+            soup = BeautifulSoup(html, "html.parser")
 
     for meta in soup.find_all("meta", attrs={"http-equiv": re.compile(r"^refresh$", re.I)}):
         content = str(meta.get("content", ""))
@@ -164,15 +169,19 @@ def collapse_common_gambling_path(url: str) -> str:
     return url
 
 
-def _is_candidate_external_url(url: str, base_host: str) -> tuple[bool, str | None]:
+def _is_candidate_external_url(
+    url: str,
+    base_host: str,
+    base_root: str | None = None,
+) -> tuple[bool, str | None]:
     normalized = normalize_url(url)
     if normalized is None:
         return False, None
 
     host = extract_domain(normalized)
-    base_root = root_domain(base_host) or base_host
+    resolved_base_root = base_root if base_root is not None else (root_domain(base_host) or base_host)
     target_root = root_domain(host) or host
-    if host == base_host or target_root == base_root or is_blacklisted_domain(host):
+    if host == base_host or target_root == resolved_base_root or is_blacklisted_domain(host):
         return False, None
 
     path_only = urlsplit(url).path.lower()
@@ -190,6 +199,7 @@ def extract_outbound_links(
     """Ekstrak tautan keluar dari HTML menjadi (direct_snowball_urls, linkbio_urls)."""
     base_normalized = normalize_url(base_url)
     base_host = extract_domain(base_normalized) if base_normalized else ""
+    base_root = root_domain(base_host) or base_host
 
     try:
         soup = BeautifulSoup(html, "lxml")
@@ -199,7 +209,7 @@ def extract_outbound_links(
     prioritized: list[str] = []
     regular: list[str] = []
 
-    meta_url = extract_meta_refresh_url(html, base_url)
+    meta_url = extract_meta_refresh_url(html, base_url, soup=soup)
     if meta_url:
         prioritized.append(meta_url)
     prioritized.extend(extract_js_redirect_urls(html, base_url))
@@ -233,7 +243,7 @@ def extract_outbound_links(
             continue
 
         collapsed = collapse_common_gambling_path(raw_candidate)
-        ok, norm_direct = _is_candidate_external_url(collapsed, base_host=base_host)
+        ok, norm_direct = _is_candidate_external_url(collapsed, base_host=base_host, base_root=base_root)
         if not ok or norm_direct is None:
             continue
         if norm_direct not in seen_norm:

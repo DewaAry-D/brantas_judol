@@ -182,11 +182,18 @@ GOV_EDU_SUFFIXES: tuple[str, ...] = (
 
 
 def host_matches(host: str, domain_set: frozenset[str]) -> bool:
-    """Kembalikan True jika host persis atau merupakan subdomain dari domain_set."""
+    """Kembalikan True jika host persis atau merupakan subdomain dari domain_set (O(jumlah label))."""
     lowered = (host or "").lower().strip(".")
     if not lowered:
         return False
-    return any(lowered == base or lowered.endswith(f".{base}") for base in domain_set)
+    if lowered in domain_set:
+        return True
+    idx = lowered.find(".")
+    while idx != -1:
+        if lowered[idx + 1 :] in domain_set:
+            return True
+        idx = lowered.find(".", idx + 1)
+    return False
 
 
 def is_blacklisted_domain(host: str) -> bool:

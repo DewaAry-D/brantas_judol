@@ -14,6 +14,7 @@ x-worker-base: &worker-base
   environment:
     - PYTHONUNBUFFERED=1
   restart: unless-stopped
+  cpus: 0.75
   mem_limit: 512m
   logging:
     driver: json-file
@@ -26,7 +27,12 @@ services:
     image: ghcr.io/d-rickyy-b/certstream-server-go:latest
     profiles: ["certstream"]
     restart: unless-stopped
-    mem_limit: 384m
+    cpus: 1.5
+    mem_limit: 512m
+    environment:
+      - GOMAXPROCS=2
+      - GOGC=200
+      - GOMEMLIMIT=400MiB
     logging:
       driver: json-file
       options:
@@ -43,6 +49,7 @@ services:
   dork:
     <<: *worker-base
     profiles: ["dork"]
+    cpus: 0.5
     command: ["python", "-m", "src.workers.dorker"]
 
   snowball:
@@ -58,6 +65,7 @@ services:
   dashboard:
     <<: *worker-base
     profiles: ["dashboard"]
+    cpus: 0.5
     command: ["python", "-m", "src.dashboard.app"]
     ports:
       - "${DASHBOARD_PORT:-8000}:${DASHBOARD_PORT:-8000}"
