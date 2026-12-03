@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.normalizer import MAX_URL_LENGTH, extract_domain, is_valid_url, normalize_url
+from src.normalizer import MAX_URL_LENGTH, extract_domain, is_valid_url, normalize_url, root_domain
 
 
 class TestCommitteeExamples:
@@ -119,7 +119,7 @@ class TestValidationRejections:
 
 
 class TestHelpers:
-    """Uji fungsi bantu is_valid_url dan extract_domain."""
+    """Uji fungsi bantu is_valid_url, extract_domain, dan root_domain."""
 
     def test_is_valid_url_and_extract_domain(self) -> None:
         normalized = normalize_url("https://www.SlotGacor.xyz/Daftar/Bonus?ref=9")
@@ -127,3 +127,18 @@ class TestHelpers:
         assert is_valid_url("https://www.SlotGacor.xyz/Daftar/Bonus?ref=9") is True
         assert extract_domain(normalized) == "slotgacor.xyz"
         assert extract_domain("blog.tokobudi.id") == "blog.tokobudi.id"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("a.b.1222.buzz", "1222.buzz"),
+            ("c.1222.buzz", "1222.buzz"),
+            ("sub.example.co.id", "example.co.id"),
+            ("lcb.org", "lcb.org"),
+            ("https://www.sub.slot88.xyz/daftar?ref=1", "slot88.xyz"),
+            ("", ""),
+            ("localhost", "localhost"),
+        ],
+    )
+    def test_root_domain_offline(self, raw: str, expected: str) -> None:
+        assert root_domain(raw) == expected

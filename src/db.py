@@ -8,7 +8,7 @@ from typing import Any
 import asyncpg
 
 from src.config import Settings, settings as default_settings
-from src.normalizer import normalize_url
+from src.normalizer import extract_domain, normalize_url, root_domain
 
 STATUS_NEW = "NEW"
 STATUS_PROCESSING = "PROCESSING"
@@ -37,6 +37,9 @@ VALID_STATUSES = frozenset(
 SNOWBALL_PENDING = "PENDING"
 SNOWBALL_PROCESSING = "PROCESSING"
 SNOWBALL_DONE = "DONE"
+
+MAX_URLS_PER_ROOT_DOMAIN = 5
+MAX_SNOWBALL_DEPTH = 2
 
 VALID_SNOWBALL_STATUSES = frozenset(
     {
@@ -97,8 +100,17 @@ class Database:
             result = await conn.fetchval("SELECT 1")
             return result == 1
 
-    async def insert_urls(self, raw_urls: Iterable[str], source: str) -> int:
-        """Validasi, normalisasi, deduplikasi dalam batch, lalu insert dengan ON CONFLICT DO NOTHING."""
+    async def insert_urls(
+        self,
+        raw_urls: Iterable[str],
+        source: str,
+        snowball_depth: int = 0,
+        max_per_root: int = MAX_URLS_PER_ROOT_DOMAIN,
+    ) -> int:
+        """Validasi, normalisasi, deduplikasi dalam batch, lalu insert maksimal max_per_root per root_domain."""
+        if max_per_root <= 0:
+            return 0
+
         deduped: dict[str, str] = {}
         for raw in raw_urls:
             if not isinstance(raw, str):
@@ -114,19 +126,60 @@ class Database:
 
         normalized_list = list(deduped.keys())
         raw_list = list(deduped.values())
+        root_list = [root_domain(norm) or extract_domain(norm) for norm in normalized_list]
 
         query = """
-            WITH inserted AS (
-                INSERT INTO urls (normalized_url, raw_url, source, status)
-                SELECT u.normalized_url, u.raw_url, $3, 'NEW'
-                FROM UNNEST($1::text[], $2::text[]) AS u(normalized_url, raw_url)
+            WITH incoming AS (
+                SELECT
+                    u.normalized_url,
+                    u.raw_url,
+                    u.root_domain,
+                    $4::int AS snowball_depth
+                FROM UNNEST($1::text[], $2::text[], $3::text[])
+                     AS u(normalized_url, raw_url, root_domain)
+            ),
+            existing_counts AS (
+                SELECT root_domain, COUNT(*)::int AS cnt
+                FROM urls
+                WHERE root_domain = ANY($3::text[])
+                GROUP BY root_domain
+            ),
+            ranked AS (
+                SELECT
+                    i.*,
+                    COALESCE(e.cnt, 0) AS already,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY i.root_domain
+                        ORDER BY i.normalized_url
+                    ) AS rn
+                FROM incoming i
+                LEFT JOIN existing_counts e ON e.root_domain = i.root_domain
+            ),
+            inserted AS (
+                INSERT INTO urls (
+                    normalized_url, raw_url, source, status,
+                    root_domain, snowball_depth
+                )
+                SELECT
+                    normalized_url, raw_url, $5, 'NEW',
+                    root_domain, snowball_depth
+                FROM ranked
+                WHERE already + rn <= $6
                 ON CONFLICT (normalized_url) DO NOTHING
                 RETURNING 1
             )
             SELECT COUNT(*) FROM inserted
         """
         async with self.pool.acquire() as conn:
-            inserted_count = await conn.fetchval(query, normalized_list, raw_list, source)
+            inserted_count = await conn.fetchval(
+                query,
+                normalized_list,
+                raw_list,
+                root_list,
+                snowball_depth,
+                source,
+                max_per_root,
+            )
             return int(inserted_count or 0)
 
     async def fetch_next_batch(self, worker_id: str, batch_size: int = 10) -> list[dict[str, Any]]:
@@ -164,6 +217,8 @@ class Database:
         ai_confidence: float | None = None,
         ai_reason: str | None = None,
         worker_id: str | None = None,
+        page_type: str | None = None,
+        targets_indonesia: bool | None = None,
     ) -> None:
         """Simpan hasil Pre-Filter / DeepSeek Judge dan bebaskan locked_at."""
         if status not in VALID_STATUSES:
@@ -177,7 +232,9 @@ class Database:
                 ai_confidence = $5,
                 ai_reason = $6,
                 locked_by = COALESCE($7, locked_by),
-                locked_at = NULL
+                locked_at = NULL,
+                page_type = COALESCE($8, page_type),
+                targets_indonesia = COALESCE($9, targets_indonesia)
             WHERE id = $1
         """
         async with self.pool.acquire() as conn:
@@ -190,6 +247,8 @@ class Database:
                 ai_confidence,
                 ai_reason,
                 worker_id,
+                page_type,
+                targets_indonesia,
             )
 
     async def recover_stale_locks(self, stale_minutes: int | None = None) -> int:
@@ -215,9 +274,10 @@ class Database:
         self,
         worker_id: str,
         batch_size: int = 10,
+        max_depth: int = MAX_SNOWBALL_DEPTH,
     ) -> list[dict[str, Any]]:
-        """Ambil URL READY_TO_SUBMIT berstatus snowball PENDING ke PROCESSING via FOR UPDATE SKIP LOCKED."""
-        if batch_size <= 0:
+        """Ambil URL operator Indonesia berstatus snowball PENDING dengan depth < max_depth."""
+        if batch_size <= 0 or max_depth <= 0:
             return []
 
         query = """
@@ -226,6 +286,9 @@ class Database:
                 FROM urls
                 WHERE status = 'READY_TO_SUBMIT'
                   AND snowball_status = 'PENDING'
+                  AND page_type = 'operator'
+                  AND targets_indonesia IS TRUE
+                  AND COALESCE(snowball_depth, 0) < $3
                 ORDER BY id ASC
                 LIMIT $2
                 FOR UPDATE SKIP LOCKED
@@ -236,10 +299,10 @@ class Database:
                 snowball_locked_at = NOW()
             FROM picked
             WHERE u.id = picked.id
-            RETURNING u.id, u.normalized_url, u.raw_url, u.source
+            RETURNING u.id, u.normalized_url, u.raw_url, u.source, u.snowball_depth
         """
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch(query, worker_id, batch_size)
+            rows = await conn.fetch(query, worker_id, batch_size, max_depth)
             return [dict(row) for row in rows]
 
     async def mark_snowball_done(self, url_id: int) -> None:

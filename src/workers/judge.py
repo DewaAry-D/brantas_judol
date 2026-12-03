@@ -32,19 +32,23 @@ from src.db import (
     STATUS_REJECTED_PREFILTER,
     Database,
 )
+from src.domain_policy import is_judge_blocked_domain
 from src.normalizer import extract_domain
-from src.workers.dorker import is_blacklisted_domain
 
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT_SECONDS = 10.0
 MAX_HTML_BYTES = 512 * 1024
-MAX_BODY_CHARS = 1800
+MAX_BODY_CHARS = 3500
 POLL_INTERVAL_SECONDS = 3.0
 STALE_RECOVERY_INTERVAL_SECONDS = 120.0
-DEEPSEEK_MAX_TOKENS = 450
+DEEPSEEK_MAX_TOKENS = 550
 AI_PARSE_MAX_ATTEMPTS = 3
 RATE_LIMIT_COOLDOWN_SECONDS = 25.0
+
+VALID_PAGE_TYPES = frozenset({"operator", "doorway_seo", "review_affiliate", "demo", "other"})
+READY_OPERATOR_CATEGORIES = frozenset({"judol", "phishing", "pinjol"})
+REJECT_PAGE_TYPES = frozenset({"review_affiliate", "demo"})
 
 try:
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
@@ -114,18 +118,37 @@ ALLOWED_CONTENT_TYPE_TOKENS = ("html", "xhtml", "xml", "text/plain")
 NOISE_TAGS = ("script", "style", "noscript", "svg", "iframe", "canvas", "template")
 
 DEEPSEEK_SYSTEM_PROMPT = """Kamu adalah analis keamanan siber untuk kompetisi pemberantasan situs ilegal Indonesia (IMPHNEN).
-Tugas: Tentukan apakah halaman web berikut merupakan situs JUDI ONLINE (judol), PINJOL ILEGAL, PHISHING, DEFACEMENT judol, atau PENIPUAN KEUANGAN (scam).
-Abaikan (set is_illegal=false dan category="safe") untuk situs berita, forum umum, marketplace sah, dan situs konten dewasa/pornografi biasa tanpa unsur judol/pinjol/penipuan.
+Tugas: klasifikasikan halaman web. Jangan menganggap semua konten bertema judi sebagai operator judol.
+
+Kategori (category): judol | pinjol | phishing | defacement | scam | safe
+Jenis halaman (page_type): operator | doorway_seo | review_affiliate | demo | other
+
+page_type:
+- operator: situs yang menerima daftar/login dan deposit uang asli atau form phishing/pinjol langsung (form, rekening, e-wallet, QRIS, CS).
+- doorway_seo: artikel promosi, mirror, zerkalo, halaman bonus/link-alternatif, atau jaringan subdomain SEO yang mempromosikan judi/kasino, tapi bukan loket daftar/deposit langsung. Jika menyasar Indonesia, tetap set is_illegal=true, category="judol", page_type="doorway_seo", targets_indonesia=true; jika artikel SEO bahasa asing tanpa form daftar/deposit, set is_illegal=false dan category="safe".
+- review_affiliate: situs review, forum bonus, direktori, perbandingan, atau situs afiliasi (contoh: lcb.org, askgamblers, wizardofodds).
+- demo: slot/roulette/kasino gratis, token virtual, sosial, atau sweepstakes tanpa uang asli.
+- other: selain itu (termasuk halaman defacement pada situs instansi/kampus seperti .go.id/.ac.id yang disusupi konten judol).
+
+targets_indonesia = true hanya jika ada bukti jelas menyasar Indonesia: bahasa Indonesia, IDR/Rp, bank atau e-wallet lokal (QRIS, DANA, OVO, GoPay, BRI, BCA, Mandiri, pulsa), istilah/brand lokal (slot gacor, togel, depo pulsa, link alternatif, brimo, bansos), atau domain .id.
+
+Set is_illegal=false dan category="safe" untuk: berita, forum umum, marketplace sah, konten dewasa/pornografi biasa tanpa unsur judol/pinjol/penipuan, review/afiliasi, demo/gratis/sweepstakes, regulator, bantuan judi bermasalah, dan artikel SEO bahasa asing tanpa form daftar/deposit.
 
 Aturan ketat:
 1. Balas HANYA dengan satu objek JSON valid tanpa markdown atau teks tambahan.
 2. Format wajib:
-{"is_illegal": true/false, "category": "judol|pinjol|phishing|defacement|scam|safe", "confidence": 0.0-1.0, "reason": "maksimal 12 kata tanpa tanda kutip ganda"}
+{"is_illegal": true/false, "category": "judol|pinjol|phishing|defacement|scam|safe", "page_type": "operator|doorway_seo|review_affiliate|demo|other", "targets_indonesia": true/false, "confidence": 0.0-1.0, "reason": "maksimal 12 kata tanpa tanda kutip ganda"}
 3. Field reason wajib singkat (maksimal 12 kata) dan DILARANG mengandung tanda kutip ganda (")."""
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
+_LOGIN_RE = re.compile(r"\b(login|daftar|register|sign[\s-]?up|masuk|registrasi)\b", re.I)
+_DEPOSIT_RE = re.compile(r"\b(deposit|depo|withdraw|withdrawal|tarik dana|wd)\b", re.I)
+_PAY_CS_RE = re.compile(
+    r"qris|\bdana\b|gopay|ovo|shopeepay|rekening|bank\s?(?:bri|bca|mandiri|bni)|whatsapp|wa\.me|\bt\.me/",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -137,6 +160,7 @@ class PageContent:
     title: str
     meta_description: str
     body_text: str
+    operator_signals: dict[str, bool | int] | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +182,8 @@ class AIVerdict:
     category: str
     confidence: float
     reason: str
+    page_type: str = "other"
+    targets_indonesia: bool = False
 
 
 def _clean_text(value: str) -> str:
@@ -170,6 +196,32 @@ def _find_matching_signature(text: str, signatures: tuple[str, ...]) -> str | No
         if signature in lowered:
             return signature
     return None
+
+
+def extract_operator_signals(html: str, visible_text: str = "") -> dict[str, bool | int]:
+    """Hitung sinyal form login/daftar, deposit/withdraw, dan pembayaran/CS lokal dari HTML & teks terlihat."""
+    raw_html = html or ""
+    lowered_html = raw_html.lower()
+    has_form = "<form" in lowered_html
+    has_password = 'type="password"' in lowered_html or "type='password'" in lowered_html
+
+    text = visible_text
+    if not text and raw_html:
+        try:
+            soup = BeautifulSoup(raw_html, "lxml")
+        except Exception:
+            soup = BeautifulSoup(raw_html, "html.parser")
+        for tag in soup.find_all(NOISE_TAGS):
+            tag.decompose()
+        text = _clean_text(soup.get_text(" ", strip=True))
+
+    signals: dict[str, bool | int] = {
+        "has_login_or_register_form": bool((has_form and _LOGIN_RE.search(text)) or has_password),
+        "mentions_deposit_or_withdraw": bool(_DEPOSIT_RE.search(text)),
+        "mentions_local_payment_or_cs": bool(_PAY_CS_RE.search(text)),
+    }
+    signals["score"] = sum(1 for val in signals.values() if val is True)
+    return signals
 
 
 def extract_page_content(
@@ -205,6 +257,8 @@ def extract_page_content(
 
     body_source = soup.body if soup.body is not None else soup
     body_text = _clean_text(body_source.get_text(" ", strip=True))[:max_body_chars]
+    visible_text = _clean_text(f"{title} {meta_description} {body_text}")
+    signals = extract_operator_signals(html, visible_text=visible_text)
 
     return PageContent(
         final_url=final_url,
@@ -212,6 +266,7 @@ def extract_page_content(
         title=title,
         meta_description=meta_description,
         body_text=body_text,
+        operator_signals=signals,
     )
 
 
@@ -483,6 +538,21 @@ def parse_ai_verdict(raw_text: str) -> AIVerdict:
     if not category:
         category = default_category
 
+    raw_page_type = payload.get("page_type")
+    page_type = str(raw_page_type).strip().lower() if raw_page_type else "other"
+    if page_type not in VALID_PAGE_TYPES:
+        page_type = "other"
+
+    raw_targets_id = payload.get("targets_indonesia")
+    if isinstance(raw_targets_id, bool):
+        targets_indonesia = raw_targets_id
+    elif isinstance(raw_targets_id, str):
+        targets_indonesia = raw_targets_id.strip().lower() in {"true", "1", "yes", "ya"}
+    elif isinstance(raw_targets_id, (int, float)):
+        targets_indonesia = bool(raw_targets_id)
+    else:
+        targets_indonesia = False
+
     raw_reason = payload.get("reason") or ""
     reason = (
         _clean_text(str(raw_reason).replace('"', ""))[:200]
@@ -494,25 +564,55 @@ def parse_ai_verdict(raw_text: str) -> AIVerdict:
         category=category[:50],
         confidence=confidence,
         reason=reason,
+        page_type=page_type,
+        targets_indonesia=targets_indonesia,
     )
 
 
 def decide_status(verdict: AIVerdict) -> str:
     """Petakan hasil AIVerdict menjadi status antrean tabel urls."""
-    if verdict.is_illegal and verdict.confidence >= 0.85:
+    if verdict.page_type in REJECT_PAGE_TYPES:
+        return STATUS_REJECTED_AI
+
+    if (
+        verdict.is_illegal
+        and verdict.category == "defacement"
+        and verdict.confidence >= 0.85
+        and verdict.targets_indonesia
+    ):
         return STATUS_READY_TO_SUBMIT
+
+    if verdict.page_type == "doorway_seo":
+        if verdict.is_illegal and verdict.targets_indonesia and verdict.confidence >= 0.60:
+            return STATUS_NEEDS_REVIEW
+        return STATUS_REJECTED_AI
+
+    if (
+        verdict.is_illegal
+        and verdict.confidence >= 0.85
+        and verdict.category in READY_OPERATOR_CATEGORIES
+        and verdict.page_type == "operator"
+        and verdict.targets_indonesia
+    ):
+        return STATUS_READY_TO_SUBMIT
+
     if verdict.is_illegal and verdict.confidence >= 0.60:
         return STATUS_NEEDS_REVIEW
     return STATUS_REJECTED_AI
 
 
 def _build_user_prompt(raw_url: str, content: PageContent) -> str:
+    sig = content.operator_signals or {}
     return (
         f"URL Awal: {raw_url}\n"
         f"URL Akhir: {content.final_url}\n"
         f"HTTP Status: {content.http_status}\n"
         f"Title: {content.title or '-'}\n"
         f"Meta Description: {content.meta_description or '-'}\n"
+        f"Sinyal HTML: login/daftar={sig.get('has_login_or_register_form', False)}, "
+        f"deposit/withdraw={sig.get('mentions_deposit_or_withdraw', False)}, "
+        f"pembayaran/CS lokal={sig.get('mentions_local_payment_or_cs', False)}, "
+        f"skor={sig.get('score', 0)}\n"
         f"Teks Halaman:\n{content.body_text}"
     )
 
@@ -634,7 +734,7 @@ class JudgeWorker:
         normalized_url = str(item["normalized_url"])
 
         host = extract_domain(normalized_url)
-        if is_blacklisted_domain(host):
+        if is_judge_blocked_domain(host):
             reason = f"Domain blacklist: {host}"[:200]
             await self._db.update_verdict(
                 url_id=url_id,
@@ -728,12 +828,16 @@ class JudgeWorker:
                 ai_confidence=verdict.confidence,
                 ai_reason=verdict.reason,
                 worker_id=self._settings.worker_id,
+                page_type=verdict.page_type,
+                targets_indonesia=verdict.targets_indonesia,
             )
             logger.info(
-                "[JUDGE] %s -> %s (cat=%s conf=%.2f)",
+                "[JUDGE] %s -> %s (cat=%s type=%s id=%s conf=%.2f)",
                 normalized_url,
                 final_status,
                 verdict.category,
+                verdict.page_type,
+                verdict.targets_indonesia,
                 verdict.confidence,
             )
             return final_status

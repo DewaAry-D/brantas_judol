@@ -9,6 +9,13 @@ import pytest
 
 from src.config import Settings, load_settings
 from src.db import Database
+from src.domain_policy import (
+    LINKBIO_DOMAINS,
+    is_blacklisted_domain,
+    is_gov_edu_domain,
+    is_judge_blocked_domain,
+    is_linkbio_domain,
+)
 from src.workers.certstream import (
     CertstreamHeartbeatTracker,
     clean_cert_domain,
@@ -32,6 +39,7 @@ from src.workers.dorker import (
 )
 from src.workers.snowball import (
     MAX_LINKS_PER_DOMAIN,
+    SnowballWorker,
     collapse_common_gambling_path,
     extract_js_redirect_urls,
     extract_meta_refresh_url,
@@ -207,6 +215,40 @@ class TestDorkerHelpers:
         assert "https://pemda.go.id/slot-gacor/" in filtered_deface
         assert "https://kampus.ac.id/maxwin/" in filtered_deface
 
+    def test_domain_policy_separation_and_extended_gov_edu(self) -> None:
+        for blocked in ("apkpure.com", "t.me", "lcb.org", "direct.lc.chat", "askgamblers.com", "wizardofodds.com"):
+            assert is_blacklisted_domain(blocked) is True
+            assert is_judge_blocked_domain(blocked) is True
+
+        assert "heylink.me" in LINKBIO_DOMAINS
+        assert is_linkbio_domain("heylink.me") is True
+        assert is_linkbio_domain("bit.ly") is True
+        assert is_blacklisted_domain("heylink.me") is False
+        assert is_judge_blocked_domain("heylink.me") is True
+        assert is_judge_blocked_domain("bit.ly") is True
+
+        assert is_gov_edu_domain("sman1.sch.id") is True
+        assert is_gov_edu_domain("example.edu") is True
+        assert is_gov_edu_domain("slot88.xyz") is False
+
+        urls = [
+            "https://sman1.sch.id/slot-gacor",
+            "https://desa-maju.desa.id/maxwin",
+            "https://portal.gov/judol",
+            "https://kampus.edu/slot",
+            "https://heylink.me/slot88",
+            "https://lcb.org/casinos/review",
+            "https://apkpure.com/pinjol",
+            "https://slot88baru.xyz/daftar",
+        ]
+        filtered_judol = filter_dork_urls(urls, category="judol")
+        assert filtered_judol == ["https://heylink.me/slot88", "https://slot88baru.xyz/daftar"]
+
+        filtered_deface = filter_dork_urls(urls, category="defacement")
+        assert "https://sman1.sch.id/slot-gacor" in filtered_deface
+        assert "https://desa-maju.desa.id/maxwin" in filtered_deface
+        assert "https://kampus.edu/slot" in filtered_deface
+
     def test_decode_bing_redirect_and_parse_html(self) -> None:
         bing_href = "https://www.bing.com/ck/a?!&&p=123&u=a1aHR0cHM6Ly9zbG90ODgueHl6L2RhZnRhcg&ntb=1"
         assert decode_bing_redirect_url(bing_href) == "https://slot88.xyz/daftar"
@@ -299,6 +341,85 @@ class TestSnowballHelpers:
         ]
         harvested = extract_redirect_urls(chain, source_domain="induk.xyz")
         assert harvested == ["https://mirror-redirect.sbs/"]
+
+    def test_snowball_caps_per_root_domain_and_skips_sibling_subdomains(self) -> None:
+        html = """
+        <html><body>
+            <a href="https://b.1222.buzz/page1">Sibling</a>
+            <a href="https://x.otherdoorway.buzz/p1">Other 1</a>
+            <a href="https://y.otherdoorway.buzz/p2">Other 2</a>
+            <a href="https://z.otherdoorway.buzz/p3">Other 3</a>
+            <a href="https://lcb.org/review">Review</a>
+            <a href="https://heylink.me/operator88">Bio</a>
+        </body></html>
+        """
+        direct, linkbio = extract_outbound_links(html, base_url="https://a.1222.buzz/")
+        assert all("1222.buzz" not in u for u in direct)
+        assert all("lcb.org" not in u for u in direct)
+        other_links = [u for u in direct if "otherdoorway.buzz" in u]
+        assert len(other_links) == MAX_LINKS_PER_DOMAIN
+        assert linkbio == ["https://heylink.me/operator88"]
+
+    @pytest.mark.asyncio
+    async def test_snowball_process_item_forwards_incremented_depth(self) -> None:
+        recorded_inserts: list[tuple[list[str], str, int]] = []
+
+        class FakeDB:
+            async def insert_urls(
+                self,
+                raw_urls: list[str],
+                source: str,
+                snowball_depth: int = 0,
+                max_per_root: int = 5,
+            ) -> int:
+                recorded_inserts.append((list(raw_urls), source, snowball_depth))
+                return len(raw_urls)
+
+            async def mark_snowball_done(self, _url_id: int) -> None:
+                return None
+
+            async def reset_snowball_status(self, _url_id: int) -> None:
+                return None
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "induk88.xyz" in str(request.url):
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/html"},
+                    text="<html><body><a href='https://mirror88.vip/daftar'>Daftar</a></body></html>",
+                )
+            return httpx.Response(404)
+
+        fake_settings = Settings(
+            database_url="postgresql://user:pass@localhost/db",
+            db_pool_min=1,
+            db_pool_max=2,
+            deepseek_api_key="dummy",
+            deepseek_base_url="http://localhost:20128/v1",
+            deepseek_model="dummy-model",
+            worker_id="laptop-2",
+            max_concurrency=2,
+            stale_lock_minutes=5,
+            dork_category="pinjol",
+            dork_engine="bing",
+            dork_delay_seconds=5.0,
+        )
+        worker = SnowballWorker(settings=fake_settings, db=cast(Database, FakeDB()))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await worker.process_item(
+                {
+                    "id": 10,
+                    "raw_url": "https://induk88.xyz/",
+                    "normalized_url": "induk88.xyz",
+                    "snowball_depth": 1,
+                },
+                client,
+            )
+
+        assert recorded_inserts == [
+            (["https://mirror88.vip/"], "snowball", 2),
+            ([], "linkbio", 2),
+        ]
 
 
 class TestDorkerRotation:

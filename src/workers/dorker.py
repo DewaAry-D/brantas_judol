@@ -15,6 +15,7 @@ from duckduckgo_search import DDGS
 
 from src.config import Settings, settings as default_settings
 from src.db import Database
+from src.domain_policy import DOMAIN_BLACKLIST, is_blacklisted_domain, is_gov_edu_domain
 from src.normalizer import extract_domain, normalize_url
 
 logger = logging.getLogger(__name__)
@@ -150,108 +151,9 @@ DORK_QUERIES: dict[str, list[str]] = {
     ],
 }
 
-DOMAIN_BLACKLIST = frozenset(
-    {
-        # Portal Berita & Media
-        "detik.com",
-        "kompas.com",
-        "liputan6.com",
-        "tribunnews.com",
-        "cnnindonesia.com",
-        "cnbcnews.com",
-        "cnbcindonesia.com",
-        "tempo.co",
-        "antara.news",
-        "antaranews.com",
-        "kumparan.com",
-        "idntimes.com",
-        "suara.com",
-        "merdeka.com",
-        "viva.co.id",
-        "okezone.com",
-        "sindonews.com",
-        "jpnn.com",
-        "republika.co.id",
-        "tirto.id",
-        # Forum, Q&A, & Media Sosial Umum
-        "zhihu.com",
-        "reddit.com",
-        "quora.com",
-        "stackexchange.com",
-        "stackoverflow.com",
-        "kaskus.co.id",
-        "facebook.com",
-        "instagram.com",
-        "twitter.com",
-        "x.com",
-        "tiktok.com",
-        "youtube.com",
-        "youtu.be",
-        "linkedin.com",
-        "pinterest.com",
-        "medium.com",
-        # Situs Utilitas, Teknologi, Regulator & Marketplace Besar
-        "microsoft.com",
-        "support.microsoft.com",
-        "google.com",
-        "google.co.id",
-        "apple.com",
-        "apps.apple.com",
-        "play.google.com",
-        "github.com",
-        "wikipedia.org",
-        "wikimedia.org",
-        "yahoo.com",
-        "yahoo.co.jp",
-        "bing.com",
-        "duckduckgo.com",
-        "scribd.com",
-        "shopee.co.id",
-        "tokopedia.com",
-        "lazada.co.id",
-        "blibli.com",
-        "bukalapak.com",
-        "calculator.com",
-        "png2pdf.com",
-        "games.co.id",
-        "playvalorant.com",
-        "medscape.com",
-        "digitalspy.com",
-        "orange.fr",
-        "kominfo.go.id",
-        "komdigi.go.id",
-        "ojk.go.id",
-        "bi.go.id",
-        # Tambahan audit log laptop 1 & 2
-        "baidu.com",
-        "zybang.com",
-        "proxysite.com",
-        "fandom.com",
-        "wiki.gg",
-        "tenforums.com",
-        "gtaforum.pl",
-        "juraforum.de",
-        "researchgate.net",
-        "apkpure.net",
-        "uptodown.com",
-        "softonic.com",
-        "bilibili.tv",
-        "hukumonline.com",
-        "ddtc.co.id",
-        "whatsapp.com",
-        "meta.com",
-    }
-)
-
 # Alias kompatibilitas dengan modul/test sebelumnya
 SKIP_DORK_DOMAINS = DOMAIN_BLACKLIST
 SKIPPED_FILE_EXTENSIONS = (".pdf", ".doc", ".docx", ".zip")
-
-
-def is_blacklisted_domain(host: str) -> bool:
-    """Kembalikan True jika host atau induk domainnya termasuk DOMAIN_BLACKLIST."""
-    lowered = host.lower().strip()
-    return any(lowered == base or lowered.endswith(f".{base}") for base in DOMAIN_BLACKLIST)
 
 
 def _is_skipped_domain(host: str) -> bool:
@@ -259,7 +161,7 @@ def _is_skipped_domain(host: str) -> bool:
 
 
 def filter_dork_urls(urls: Iterable[str], category: str) -> list[str]:
-    """Validasi, saring domain blacklist, ekstensi dokumen/arsip, serta .go.id/.ac.id non-defacement."""
+    """Validasi, saring domain blacklist, ekstensi dokumen/arsip, serta domain gov/edu non-defacement."""
     cat_lower = category.lower().strip()
     seen: set[str] = set()
     kept: list[str] = []
@@ -276,7 +178,7 @@ def filter_dork_urls(urls: Iterable[str], category: str) -> list[str]:
         host = extract_domain(normalized)
         if is_blacklisted_domain(host):
             continue
-        if cat_lower != "defacement" and (host.endswith(".go.id") or host.endswith(".ac.id")):
+        if cat_lower != "defacement" and is_gov_edu_domain(host):
             continue
         if normalized not in seen:
             seen.add(normalized)

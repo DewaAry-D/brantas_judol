@@ -21,6 +21,7 @@ from src.workers.judge import (
     classify_with_deepseek,
     decide_status,
     evaluate_http_response,
+    extract_operator_signals,
     extract_page_content,
     fetch_and_prefilter,
     parse_ai_verdict,
@@ -211,17 +212,56 @@ class TestPrefilterAndExtraction:
         assert content.title == "Pinjol Cepat"
         assert content.meta_description == "Pinjaman langsung cair tanpa KTP"
 
+    def test_extract_operator_signals_detects_operator_and_ignores_script_noise(self) -> None:
+        operator_html = (
+            "<html><body><form action='/login'><input type='password' name='pw'>"
+            "<button>Daftar</button></form>"
+            "<p>Minimal deposit 10rb via QRIS dan DANA.</p></body></html>"
+        )
+        op_content = extract_page_content(operator_html, final_url="https://slot88.xyz/", http_status=200)
+        assert op_content.operator_signals is not None
+        assert op_content.operator_signals["has_login_or_register_form"] is True
+        assert op_content.operator_signals["mentions_deposit_or_withdraw"] is True
+        assert op_content.operator_signals["mentions_local_payment_or_cs"] is True
+        assert op_content.operator_signals["score"] == 3
+
+        noisy_article_html = (
+            "<html><body><script>var a = 'login deposit qris dana';</script>"
+            "<style>.login-btn{color:red;}</style>"
+            "<article>Panduan berita sejarah permainan meja klasik.</article></body></html>"
+        )
+        art_content = extract_page_content(noisy_article_html, final_url="https://artikel.xyz/", http_status=200)
+        assert art_content.operator_signals == {
+            "has_login_or_register_form": False,
+            "mentions_deposit_or_withdraw": False,
+            "mentions_local_payment_or_cs": False,
+            "score": 0,
+        }
+        # Uji pemanggilan langsung tanpa visible_text
+        direct_signals = extract_operator_signals(noisy_article_html)
+        assert direct_signals["score"] == 0
+
 
 class TestAIVerdictParsingAndDecision:
     """Uji parsing JSON DeepSeek dan pemetaan threshold status."""
 
-    def test_parse_plain_json(self) -> None:
-        raw = '{"is_illegal": true, "category": "judol", "confidence": 0.96, "reason": "Menawarkan slot gacor dan deposit pulsa"}'
+    def test_parse_plain_json_with_new_fields_and_defaults(self) -> None:
+        raw = (
+            '{"is_illegal": true, "category": "judol", "page_type": "operator", '
+            '"targets_indonesia": true, "confidence": 0.96, '
+            '"reason": "Menawarkan slot gacor dan deposit pulsa"}'
+        )
         verdict = parse_ai_verdict(raw)
         assert verdict.is_illegal is True
         assert verdict.category == "judol"
+        assert verdict.page_type == "operator"
+        assert verdict.targets_indonesia is True
         assert verdict.confidence == pytest.approx(0.96)
         assert "slot gacor" in verdict.reason
+
+        legacy = parse_ai_verdict('{"is_illegal": true, "category": "judol", "confidence": 0.90, "reason": "legacy"}')
+        assert legacy.page_type == "other"
+        assert legacy.targets_indonesia is False
 
     def test_parse_json_with_markdown_fence(self) -> None:
         raw = """```json
@@ -244,36 +284,61 @@ class TestAIVerdictParsingAndDecision:
             parse_ai_verdict(raw)
 
     @pytest.mark.parametrize(
-        ("is_illegal", "confidence", "expected_status"),
+        ("is_illegal", "category", "page_type", "targets_indonesia", "confidence", "expected_status"),
         [
-            (True, 0.96, STATUS_READY_TO_SUBMIT),
-            (True, 0.85, STATUS_READY_TO_SUBMIT),
-            (True, 0.84, STATUS_NEEDS_REVIEW),
-            (True, 0.60, STATUS_NEEDS_REVIEW),
-            (True, 0.59, STATUS_REJECTED_AI),
-            (False, 0.99, STATUS_REJECTED_AI),
-            (False, 0.85, STATUS_REJECTED_AI),
+            # Operator target Indonesia untuk 3 kategori utama -> READY
+            (True, "judol", "operator", True, 0.96, STATUS_READY_TO_SUBMIT),
+            (True, "pinjol", "operator", True, 0.85, STATUS_READY_TO_SUBMIT),
+            (True, "phishing", "operator", True, 0.90, STATUS_READY_TO_SUBMIT),
+            # Defacement tetap eligible masuk READY tanpa wajib page_type='operator'
+            (True, "defacement", "other", True, 0.92, STATUS_READY_TO_SUBMIT),
+            (True, "defacement", "doorway_seo", True, 0.88, STATUS_READY_TO_SUBMIT),
+            # Doorway Indonesia -> NEEDS_REVIEW; doorway asing -> REJECTED_AI
+            (True, "judol", "doorway_seo", True, 0.90, STATUS_NEEDS_REVIEW),
+            (True, "judol", "doorway_seo", True, 0.65, STATUS_NEEDS_REVIEW),
+            (True, "judol", "doorway_seo", False, 0.99, STATUS_REJECTED_AI),
+            # Review/afiliasi dan demo/token -> REJECTED_AI walau confidence tinggi
+            (True, "judol", "review_affiliate", True, 0.99, STATUS_REJECTED_AI),
+            (True, "judol", "demo", True, 0.99, STATUS_REJECTED_AI),
+            # Kategori di luar 4 target atau operator asing -> NEEDS_REVIEW
+            (True, "scam", "operator", True, 0.95, STATUS_NEEDS_REVIEW),
+            (True, "judol", "operator", False, 0.95, STATUS_NEEDS_REVIEW),
+            # Threshold confidence & safe
+            (True, "judol", "operator", True, 0.84, STATUS_NEEDS_REVIEW),
+            (True, "judol", "operator", True, 0.60, STATUS_NEEDS_REVIEW),
+            (True, "judol", "operator", True, 0.59, STATUS_REJECTED_AI),
+            (False, "safe", "other", False, 0.99, STATUS_REJECTED_AI),
+            (False, "safe", "operator", True, 0.85, STATUS_REJECTED_AI),
         ],
     )
     def test_decide_status_thresholds(
         self,
         is_illegal: bool,
+        category: str,
+        page_type: str,
+        targets_indonesia: bool,
         confidence: float,
         expected_status: str,
     ) -> None:
         verdict = AIVerdict(
             is_illegal=is_illegal,
-            category="judol" if is_illegal else "safe",
+            category=category,
             confidence=confidence,
             reason="test",
+            page_type=page_type,
+            targets_indonesia=targets_indonesia,
         )
         assert decide_status(verdict) == expected_status
 
     def test_prompt_and_token_budget_updated(self) -> None:
-        assert DEEPSEEK_MAX_TOKENS >= 400
+        assert DEEPSEEK_MAX_TOKENS >= 500
+        assert MAX_BODY_CHARS >= 3000
         lowered = DEEPSEEK_SYSTEM_PROMPT.lower()
         assert "dewasa" in lowered
         assert "12 kata" in lowered
+        assert "page_type" in lowered
+        assert "targets_indonesia" in lowered
+        assert "defacement" in lowered
 
     @pytest.mark.asyncio
     async def test_classify_retries_empty_and_broken_json(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,9 +431,21 @@ class TestAIVerdictParsingAndDecision:
             await classify_with_deepseek(FakeClient(), "deepseek-flash", "https://broken.xyz/", content)  # type: ignore[arg-type]
 
     @pytest.mark.asyncio
-    async def test_judge_skips_blacklisted_domain_before_fetch(
+    @pytest.mark.parametrize(
+        ("raw_url", "norm_url", "expected_host"),
+        [
+            ("https://www.zhihu.com/question/1", "zhihu.com/question/1", "zhihu.com"),
+            ("https://lcb.org/casinos/1", "lcb.org/casinos/1", "lcb.org"),
+            ("https://apkpure.com/pinjol", "apkpure.com/pinjol", "apkpure.com"),
+            ("https://bit.ly/slot88", "bit.ly/slot88", "bit.ly"),
+        ],
+    )
+    async def test_judge_skips_blacklisted_and_linkbio_domain_before_fetch(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        raw_url: str,
+        norm_url: str,
+        expected_host: str,
     ) -> None:
         import httpx
         from src.config import Settings
@@ -386,11 +463,13 @@ class TestAIVerdictParsingAndDecision:
                 ai_confidence: float | None = None,
                 ai_reason: str | None = None,
                 worker_id: str | None = None,
+                page_type: str | None = None,
+                targets_indonesia: bool | None = None,
             ) -> None:
                 recorded.append((url_id, status, ai_reason))
 
         async def fail_if_called(*_args: object, **_kwargs: object) -> object:
-            raise AssertionError("fetch_and_prefilter tidak boleh dipanggil untuk domain blacklist")
+            raise AssertionError("fetch_and_prefilter tidak boleh dipanggil untuk domain terblokir")
 
         monkeypatch.setattr(judge_module, "fetch_and_prefilter", fail_if_called)
 
@@ -411,13 +490,108 @@ class TestAIVerdictParsingAndDecision:
         worker = JudgeWorker(settings=settings, db=FakeDB())  # type: ignore[arg-type]
         async with httpx.AsyncClient() as http_client:
             status = await worker.process_item(
-                {"id": 99, "raw_url": "https://www.zhihu.com/question/1", "normalized_url": "zhihu.com/question/1"},
+                {"id": 99, "raw_url": raw_url, "normalized_url": norm_url},
                 http_client,
                 None,  # type: ignore[arg-type]
             )
 
         assert status == STATUS_REJECTED_PREFILTER
-        assert recorded == [(99, STATUS_REJECTED_PREFILTER, "Domain blacklist: zhihu.com")]
+        assert recorded == [(99, STATUS_REJECTED_PREFILTER, f"Domain blacklist: {expected_host}")]
+
+    @pytest.mark.asyncio
+    async def test_judge_process_item_persists_page_type_and_targets_indonesia(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+        from src.config import Settings
+        from src.workers.judge import JudgeWorker, PrefilterResult
+
+        recorded: list[dict[str, object]] = []
+
+        class FakeDB:
+            async def update_verdict(
+                self,
+                url_id: int,
+                status: str,
+                http_status: int | None = None,
+                ai_category: str | None = None,
+                ai_confidence: float | None = None,
+                ai_reason: str | None = None,
+                worker_id: str | None = None,
+                page_type: str | None = None,
+                targets_indonesia: bool | None = None,
+            ) -> None:
+                recorded.append(
+                    {
+                        "url_id": url_id,
+                        "status": status,
+                        "ai_category": ai_category,
+                        "page_type": page_type,
+                        "targets_indonesia": targets_indonesia,
+                    }
+                )
+
+        async def fake_prefilter(_client: object, _url: str) -> PrefilterResult:
+            return PrefilterResult(
+                passed=True,
+                status=None,
+                http_status=200,
+                reason="OK",
+                content=PageContent(
+                    final_url="https://slotgacor88.xyz/",
+                    http_status=200,
+                    title="SlotGacor88",
+                    meta_description="Deposit QRIS",
+                    body_text="Daftar dan deposit sekarang",
+                ),
+            )
+
+        async def fake_classify(**_kwargs: object) -> AIVerdict:
+            return AIVerdict(
+                is_illegal=True,
+                category="judol",
+                confidence=0.95,
+                reason="Operator judol Indonesia",
+                page_type="operator",
+                targets_indonesia=True,
+            )
+
+        monkeypatch.setattr(judge_module, "fetch_and_prefilter", fake_prefilter)
+        monkeypatch.setattr(judge_module, "classify_with_deepseek", fake_classify)
+
+        settings = Settings(
+            database_url="postgresql://u:p@localhost/db",
+            db_pool_min=1,
+            db_pool_max=4,
+            deepseek_api_key="sk-test",
+            deepseek_base_url="https://api.deepseek.com/v1",
+            deepseek_model="deepseek-flash",
+            worker_id="laptop-1",
+            max_concurrency=2,
+            stale_lock_minutes=5,
+            dork_category="judol",
+            dork_engine="bing",
+            dork_delay_seconds=5.0,
+        )
+        worker = JudgeWorker(settings=settings, db=FakeDB())  # type: ignore[arg-type]
+        async with httpx.AsyncClient() as http_client:
+            status = await worker.process_item(
+                {"id": 77, "raw_url": "https://slotgacor88.xyz/", "normalized_url": "slotgacor88.xyz"},
+                http_client,
+                None,  # type: ignore[arg-type]
+            )
+
+        assert status == STATUS_READY_TO_SUBMIT
+        assert recorded == [
+            {
+                "url_id": 77,
+                "status": STATUS_READY_TO_SUBMIT,
+                "ai_category": "judol",
+                "page_type": "operator",
+                "targets_indonesia": True,
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_rate_limit_triggers_global_cooldown_callback(

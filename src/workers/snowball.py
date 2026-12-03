@@ -14,8 +14,14 @@ from bs4 import BeautifulSoup
 
 from src.config import Settings, settings as default_settings
 from src.db import Database
-from src.normalizer import extract_domain, normalize_url
-from src.workers.dorker import is_blacklisted_domain
+from src.domain_policy import (
+    DOMAIN_BLACKLIST,
+    LINKBIO_DOMAINS,
+    host_matches,
+    is_blacklisted_domain,
+    is_linkbio_domain,
+)
+from src.normalizer import extract_domain, normalize_url, root_domain
 from src.workers.judge import ISP_BLOCK_URL_SIGNATURES, PARKED_URL_SIGNATURES
 
 logger = logging.getLogger(__name__)
@@ -38,79 +44,7 @@ DEFAULT_HEADERS = {
     "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 
-LINKBIO_DOMAINS = frozenset(
-    {
-        "heylink.me",
-        "linktr.ee",
-        "s.id",
-        "biolinky.co",
-        "lynkid.id",
-        "lynk.id",
-        "campsite.bio",
-        "taplink.cc",
-        "bio.link",
-        "beacons.ai",
-        "instabio.cc",
-        "msha.ke",
-        "carrd.co",
-        "solo.to",
-        "direct.me",
-        "allmylinks.com",
-        "linkr.bio",
-        "desty.page",
-        "bit.ly",
-        "tinyurl.com",
-        "cutt.ly",
-        "rebrand.ly",
-        "shorturl.at",
-        "rb.gy",
-        "t.ly",
-        "gg.gg",
-        "is.gd",
-        "ow.ly",
-    }
-)
-
-SKIP_OUTBOUND_DOMAINS = frozenset(
-    {
-        "google.com",
-        "google.co.id",
-        "googleapis.com",
-        "gstatic.com",
-        "googletagmanager.com",
-        "youtube.com",
-        "youtu.be",
-        "facebook.com",
-        "fb.com",
-        "instagram.com",
-        "tiktok.com",
-        "twitter.com",
-        "x.com",
-        "t.me",
-        "telegram.me",
-        "wa.me",
-        "whatsapp.com",
-        "api.whatsapp.com",
-        "line.me",
-        "discord.gg",
-        "discord.com",
-        "github.com",
-        "cloudflare.com",
-        "jsdelivr.net",
-        "unpkg.com",
-        "cdnjs.cloudflare.com",
-        "fonts.googleapis.com",
-        "fonts.gstatic.com",
-        "w3.org",
-        "schema.org",
-        "apple.com",
-        "play.google.com",
-        "apps.apple.com",
-        "wordpress.org",
-        "livechatinc.com",
-        "tawk.to",
-    }
-)
+SKIP_OUTBOUND_DOMAINS = DOMAIN_BLACKLIST
 
 STATIC_ASSET_EXTENSIONS = (
     ".css",
@@ -170,7 +104,7 @@ _JS_REDIRECT_RE = re.compile(
 
 
 def _host_matches(host: str, domain_set: frozenset[str]) -> bool:
-    return any(host == base or host.endswith(f".{base}") for base in domain_set)
+    return host_matches(host, domain_set)
 
 
 def is_linkbio_or_shortener(url: str) -> bool:
@@ -179,7 +113,7 @@ def is_linkbio_or_shortener(url: str) -> bool:
     if normalized is None:
         return False
     host = extract_domain(normalized)
-    return _host_matches(host, LINKBIO_DOMAINS)
+    return is_linkbio_domain(host)
 
 
 def extract_meta_refresh_url(html: str, base_url: str) -> str | None:
@@ -236,7 +170,9 @@ def _is_candidate_external_url(url: str, base_host: str) -> tuple[bool, str | No
         return False, None
 
     host = extract_domain(normalized)
-    if host == base_host or _host_matches(host, SKIP_OUTBOUND_DOMAINS):
+    base_root = root_domain(base_host) or base_host
+    target_root = root_domain(host) or host
+    if host == base_host or target_root == base_root or is_blacklisted_domain(host):
         return False, None
 
     path_only = urlsplit(url).path.lower()
@@ -302,9 +238,10 @@ def extract_outbound_links(
             continue
         if norm_direct not in seen_norm:
             target_host = extract_domain(norm_direct)
-            if domain_counts.get(target_host, 0) >= MAX_LINKS_PER_DOMAIN:
+            target_root = root_domain(target_host) or target_host
+            if domain_counts.get(target_root, 0) >= MAX_LINKS_PER_DOMAIN:
                 continue
-            domain_counts[target_host] = domain_counts.get(target_host, 0) + 1
+            domain_counts[target_root] = domain_counts.get(target_root, 0) + 1
             seen_norm.add(norm_direct)
             direct_urls.append(collapsed.strip())
 
@@ -315,6 +252,7 @@ def extract_redirect_urls(redirect_chain: Iterable[str], source_domain: str) -> 
     """Panen domain tujuan redirect (301/302) yang berbeda dari asal, tanpa blokir ISP/parkir/blacklist."""
     collected: list[str] = []
     seen_norm: set[str] = set()
+    source_root = root_domain(source_domain) or source_domain
     for raw_url in redirect_chain:
         if not isinstance(raw_url, str) or not raw_url.strip():
             continue
@@ -329,9 +267,10 @@ def extract_redirect_urls(redirect_chain: Iterable[str], source_domain: str) -> 
         if norm is None:
             continue
         host = extract_domain(norm)
-        if host == source_domain:
+        target_root = root_domain(host) or host
+        if host == source_domain or target_root == source_root:
             continue
-        if _host_matches(host, SKIP_OUTBOUND_DOMAINS) or is_blacklisted_domain(host):
+        if is_blacklisted_domain(host):
             continue
         if norm not in seen_norm:
             seen_norm.add(norm)
@@ -452,6 +391,7 @@ class SnowballWorker:
         url_id = int(item["id"])
         raw_url = str(item["raw_url"])
         normalized_url = str(item["normalized_url"])
+        child_depth = int(item.get("snowball_depth") or 0) + 1
 
         try:
             async with self._semaphore:
@@ -469,8 +409,16 @@ class SnowballWorker:
                 for bio_url in linkbio_urls[:10]:
                     expanded_targets.extend(await expand_linkbio_url(http_client, bio_url))
 
-                inserted_snowball = await self._db.insert_urls(all_direct, source="snowball")
-                inserted_linkbio = await self._db.insert_urls(expanded_targets, source="linkbio")
+                inserted_snowball = await self._db.insert_urls(
+                    all_direct,
+                    source="snowball",
+                    snowball_depth=child_depth,
+                )
+                inserted_linkbio = await self._db.insert_urls(
+                    expanded_targets,
+                    source="linkbio",
+                    snowball_depth=child_depth,
+                )
                 await self._db.mark_snowball_done(url_id)
 
                 logger.info(

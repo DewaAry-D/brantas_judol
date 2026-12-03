@@ -102,6 +102,38 @@ docker compose down
 
 *(Alternatif tanpa PM2: buka terminal terpisah dengan `.venv` aktif lalu jalankan `python -m src.workers.certstream`, `python -m src.workers.dorker`, `python -m src.workers.snowball`, `python -m src.workers.judge`, dan `python -m src.dashboard.app`.)*
 
+#### Langkah Setelah `git pull` (Update Kode — Opsi A)
+
+> **Prasyarat 1x oleh Lead:** Pastikan [`sql/migration_perbaikan.sql`](sql/migration_perbaikan.sql) sudah dijalankan di SQL Editor Neon DB (dan opsional `python -m scripts.backfill_root_domain`) sebelum worker dijalankan kembali.
+
+1. **Hentikan worker PM2 sementara:**
+   ```powershell
+   pm2 stop all
+   ```
+2. **Tarik update terbaru & perbarui dependency `.venv`:**
+   ```powershell
+   git pull
+   .\.venv\Scripts\Activate.ps1        # Windows PowerShell
+   # source .venv/bin/activate       # macOS / Linux
+   pip install -r requirements.txt
+   ```
+3. **Verifikasi cepat modul baru (opsional):**
+   ```powershell
+   python -c "from src.normalizer import root_domain; print(root_domain('a.b.1222.buzz'))"
+   ```
+4. **Jalankan ulang worker PM2:**
+   - Jika daftar proses PM2 sudah ada (termasuk multi-instance):
+     ```powershell
+     pm2 restart all --update-env
+     ```
+   - Atau start ulang dari `ecosystem.config.js` sesuai peran laptop (lihat langkah 2 di atas).
+5. **Pantau status & log:**
+   ```powershell
+   pm2 status
+   pm2 logs --lines 50
+   ```
+   Pastikan seluruh proses berstatus `online` dan log `judge` sudah menampilkan `type=... id=...` tanpa error `ModuleNotFoundError` / `UndefinedColumnError` (`snowball` wajar diam sementara hingga ada URL `operator` Indonesia baru dari `judge`).
+
 ---
 
 ## 5. Operasional Pra-Submit, Hari-H & Write-Up

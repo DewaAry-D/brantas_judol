@@ -6,6 +6,8 @@ import ipaddress
 import re
 from urllib.parse import urlsplit
 
+import tldextract
+
 MAX_URL_LENGTH = 300
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 
@@ -13,6 +15,8 @@ _SCHEME_PREFIX_RE = re.compile(r"^https?://", re.IGNORECASE)
 _WHITESPACE_OR_CTRL_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _TLD_RE = re.compile(r"^(?:[a-z]{2,}|xn--[a-z0-9-]{2,})$")
+# Offline extractor agar tidak mengakses jaringan atau menulis cache ke disk di Docker.
+_TLD_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
 
 
 def _is_ip_address(host: str) -> bool:
@@ -128,3 +132,34 @@ def is_valid_url(raw_url: str) -> bool:
 def extract_domain(normalized_url: str) -> str:
     """Ambil bagian host/domain dari URL yang sudah dinormalisasi."""
     return normalized_url.split("/", 1)[0]
+
+
+def root_domain(host_or_url: str) -> str:
+    """Ekstrak domain induk di bawah public suffix secara offline (misal a.b.1222.buzz -> 1222.buzz)."""
+    if not isinstance(host_or_url, str):
+        return ""
+    raw = host_or_url.strip().lower()
+    if not raw:
+        return ""
+
+    if "://" in raw:
+        try:
+            host = urlsplit(raw).netloc.lower()
+        except ValueError:
+            host = raw
+    else:
+        host = raw.split("/", 1)[0]
+
+    host = host.split("@")[-1].split(":", 1)[0].strip(".")
+    if not host:
+        return ""
+
+    extracted = _TLD_EXTRACTOR(host)
+    top_domain = getattr(extracted, "top_domain_under_public_suffix", None)
+    root = top_domain if top_domain is not None else extracted.registered_domain
+    if root:
+        return root.lower()
+
+    if host.startswith("www.") and "." in host[4:]:
+        host = host[4:]
+    return host

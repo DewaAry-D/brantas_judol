@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS urls (
     ai_category TEXT,
     ai_confidence REAL,
     ai_reason TEXT,
+    root_domain TEXT,
+    page_type TEXT,
+    targets_indonesia BOOLEAN,
+    snowball_depth INTEGER NOT NULL DEFAULT 0,
     snowball_status TEXT NOT NULL DEFAULT 'PENDING', -- 'PENDING', 'PROCESSING', 'DONE'
     snowball_locked_by TEXT,        -- WORKER_ID snowball (Laptop 2 / Laptop 3)
     snowball_locked_at TIMESTAMPTZ,
@@ -24,6 +28,10 @@ CREATE TABLE IF NOT EXISTS urls (
 ALTER TABLE urls ADD COLUMN IF NOT EXISTS snowball_status TEXT NOT NULL DEFAULT 'PENDING';
 ALTER TABLE urls ADD COLUMN IF NOT EXISTS snowball_locked_by TEXT;
 ALTER TABLE urls ADD COLUMN IF NOT EXISTS snowball_locked_at TIMESTAMPTZ;
+ALTER TABLE urls ADD COLUMN IF NOT EXISTS root_domain TEXT;
+ALTER TABLE urls ADD COLUMN IF NOT EXISTS page_type TEXT;
+ALTER TABLE urls ADD COLUMN IF NOT EXISTS targets_indonesia BOOLEAN;
+ALTER TABLE urls ADD COLUMN IF NOT EXISTS snowball_depth INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_urls_status
     ON urls (status);
@@ -45,3 +53,13 @@ CREATE INDEX IF NOT EXISTS idx_urls_snowball_locked_at
 CREATE INDEX IF NOT EXISTS idx_urls_claimed_by
     ON urls (locked_by, locked_at)
     WHERE status = 'CLAIMED';
+
+CREATE INDEX IF NOT EXISTS idx_urls_root_domain
+    ON urls (root_domain);
+
+CREATE INDEX IF NOT EXISTS idx_urls_snowball_seed
+    ON urls (id)
+    WHERE status = 'READY_TO_SUBMIT'
+      AND snowball_status = 'PENDING'
+      AND page_type = 'operator'
+      AND targets_indonesia IS TRUE;
