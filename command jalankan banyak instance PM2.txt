@@ -1,11 +1,39 @@
+# POWERSHELL:
 pm2 start ecosystem.config.js
 
-# Tambah 50 instance judge (judge-2 sampai judge-100)
+# 50 instance judge
+2..50 | ForEach-Object {
+    pm2 start ./.venv/Scripts/pythonw.exe --name "judge-$_" --interpreter none -- -m src.workers.judge
+}
+
+# 50 instance snowball
+2..50 | ForEach-Object {
+    pm2 start ./.venv/Scripts/pythonw.exe --name "snowball-$_" --interpreter none -- -m src.workers.snowball
+}
+
+
+
+# Git Bash:
+pm2 start ecosystem.config.js
+
+# Tambah 50 instance judge
 for i in {2..50}; do
     pm2 start ./.venv/Scripts/pythonw.exe --name "judge-$i" --interpreter none -- -m src.workers.judge
 done
 
-# Tambah 50 instance snowball (snowball-2 sampai snowball-100)
+# 50 instance snowball
 for i in {2..50}; do
     pm2 start ./.venv/Scripts/pythonw.exe --name "snowball-$i" --interpreter none -- -m src.workers.snowball
 done
+
+
+
+
+CMD Windows:
+pm2 start ecosystem.config.js
+
+:: 50 instance judge
+FOR /L %i IN (2,1,50) DO pm2 start ./.venv/Scripts/pythonw.exe --name judge-%i --interpreter none -- -m src.workers.judge
+
+:: 50 instance snowball
+FOR /L %i IN (2,1,50) DO pm2 start ./.venv/Scripts/pythonw.exe --name snowball-%i --interpreter none -- -m src.workers.snowball
