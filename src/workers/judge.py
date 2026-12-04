@@ -132,8 +132,8 @@ page_type:
 
 targets_indonesia = true hanya jika ada bukti jelas menyasar Indonesia: bahasa Indonesia, IDR/Rp, bank atau e-wallet lokal (QRIS, DANA, OVO, GoPay, BRI, BCA, Mandiri, pulsa), istilah/brand lokal (slot gacor, togel, depo pulsa, link alternatif, brimo, bansos), atau domain .id.
 
-Set is_illegal=false dan category="safe" untuk: berita, forum umum, marketplace sah, konten dewasa/pornografi biasa tanpa unsur judol/pinjol/penipuan, review/afiliasi, demo/gratis/sweepstakes, regulator, bantuan judi bermasalah, dan artikel SEO bahasa asing tanpa form daftar/deposit.
-
+Set is_illegal=false dan category="safe" untuk: berita, forum umum, marketplace sah, review/afiliasi, demo/gratis/sweepstakes, regulator, bantuan judi bermasalah, dan artikel SEO bahasa asing tanpa form daftar/deposit.
+ 
 Aturan ketat:
 1. Balas HANYA dengan satu objek JSON valid tanpa markdown atau teks tambahan.
 2. Format wajib:
