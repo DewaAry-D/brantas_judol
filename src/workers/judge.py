@@ -48,7 +48,23 @@ RATE_LIMIT_COOLDOWN_SECONDS = 25.0
 
 VALID_PAGE_TYPES = frozenset({"operator", "doorway_seo", "review_affiliate", "demo", "other"})
 READY_OPERATOR_CATEGORIES = frozenset({"judol", "phishing", "pinjol"})
+READY_DIRECT_ILLEGAL_CATEGORIES = frozenset({"defacement", "scam", "pornografi", "other_illegal"})
+# Pornografi eksplisit tetap ilegal diakses di Indonesia (UU ITE/Komdigi) meski berbahasa asing.
+GLOBAL_ILLEGAL_CATEGORIES = frozenset({"pornografi"})
 REJECT_PAGE_TYPES = frozenset({"review_affiliate", "demo"})
+
+_CATEGORY_ALIASES = {
+    "porn": "pornografi",
+    "pornography": "pornografi",
+    "adult": "pornografi",
+    "nsfw": "pornografi",
+    "bokep": "pornografi",
+    "illegal": "other_illegal",
+    "ilegal": "other_illegal",
+    "lainnya": "other_illegal",
+    "malware": "other_illegal",
+    "narkoba": "other_illegal",
+}
 
 try:
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
@@ -120,24 +136,34 @@ NOISE_TAGS = ("script", "style", "noscript", "svg", "iframe", "canvas", "templat
 DEEPSEEK_SYSTEM_PROMPT = """Kamu adalah analis keamanan siber untuk kompetisi pemberantasan situs ilegal Indonesia (IMPHNEN).
 Tugas: klasifikasikan halaman web. Jangan menganggap semua konten bertema judi sebagai operator judol.
 
-Kategori (category): judol | pinjol | phishing | defacement | scam | safe
+Kategori (category): judol | pinjol | phishing | defacement | scam | pornografi | other_illegal | safe
 Jenis halaman (page_type): operator | doorway_seo | review_affiliate | demo | other
 
+Panduan kategori ilegal:
+- judol: situs perjudian daring/slot/togel/kasino uang asli.
+- pinjol: pinjaman online ilegal/tidak berizin.
+- phishing: halaman tiruan login bank/e-wallet/bansos/kupon untuk mencuri data/OTP/PIN.
+- defacement: situs instansi/kampus/organisasi (.go.id/.ac.id/.sch.id/.desa.id/.or.id) yang diretas atau disusupi konten ilegal/judol.
+- scam: penipuan digital (investasi bodong, giveaway/undian palsu, penipuan jual-beli/WhatsApp/Telegram).
+- pornografi: situs konten dewasa eksplisit, video/foto/streaming pornografi, atau layanan prostitusi daring.
+- other_illegal: aktivitas ilegal lainnya (penjualan narkoba/obat terlarang, senjata ilegal, pemalsuan dokumen/KTP/ijazah, jual-beli data pribadi/akun curian, distribusi malware/stealer, pemerasan/ilegal lainnya).
+- safe: situs sah/aman.
+
 page_type:
-- operator: situs yang menerima daftar/login dan deposit uang asli atau form phishing/pinjol langsung (form, rekening, e-wallet, QRIS, CS).
+- operator: situs yang menerima daftar/login dan deposit uang asli atau form phishing/pinjol/scam langsung (form, rekening, e-wallet, QRIS, CS).
 - doorway_seo: artikel promosi, mirror, zerkalo, halaman bonus/link-alternatif, atau jaringan subdomain SEO yang mempromosikan judi/kasino, tapi bukan loket daftar/deposit langsung. Jika menyasar Indonesia, tetap set is_illegal=true, category="judol", page_type="doorway_seo", targets_indonesia=true; jika artikel SEO bahasa asing tanpa form daftar/deposit, set is_illegal=false dan category="safe".
 - review_affiliate: situs review, forum bonus, direktori, perbandingan, atau situs afiliasi (contoh: lcb.org, askgamblers, wizardofodds).
 - demo: slot/roulette/kasino gratis, token virtual, sosial, atau sweepstakes tanpa uang asli.
-- other: selain itu (termasuk halaman defacement pada situs instansi/kampus seperti .go.id/.ac.id yang disusupi konten judol).
+- other: selain itu (termasuk halaman defacement, situs pornografi, penipuan tanpa form login, atau situs aktivitas ilegal lainnya).
 
-targets_indonesia = true hanya jika ada bukti jelas menyasar Indonesia: bahasa Indonesia, IDR/Rp, bank atau e-wallet lokal (QRIS, DANA, OVO, GoPay, BRI, BCA, Mandiri, pulsa), istilah/brand lokal (slot gacor, togel, depo pulsa, link alternatif, brimo, bansos), atau domain .id.
+targets_indonesia = true hanya jika ada bukti jelas menyasar Indonesia: bahasa Indonesia, IDR/Rp, bank atau e-wallet lokal (QRIS, DANA, OVO, GoPay, BRI, BCA, Mandiri, pulsa), istilah/brand lokal (slot gacor, togel, depo pulsa, link alternatif, brimo, bansos, bokep indo), atau domain .id.
 
-Set is_illegal=false dan category="safe" untuk: berita, forum umum, marketplace sah, konten dewasa/pornografi biasa tanpa unsur judol/pinjol/penipuan, review/afiliasi, demo/gratis/sweepstakes, regulator, bantuan judi bermasalah, dan artikel SEO bahasa asing tanpa form daftar/deposit.
+Set is_illegal=false dan category="safe" untuk: berita, edukasi kesehatan/seksual non-pornografi, forum umum, marketplace sah, review/afiliasi, demo/gratis/sweepstakes, regulator, bantuan judi bermasalah, dan artikel SEO judi bahasa asing tanpa form daftar/deposit.
 
 Aturan ketat:
 1. Balas HANYA dengan satu objek JSON valid tanpa markdown atau teks tambahan.
 2. Format wajib:
-{"is_illegal": true/false, "category": "judol|pinjol|phishing|defacement|scam|safe", "page_type": "operator|doorway_seo|review_affiliate|demo|other", "targets_indonesia": true/false, "confidence": 0.0-1.0, "reason": "maksimal 12 kata tanpa tanda kutip ganda"}
+{"is_illegal": true/false, "category": "judol|pinjol|phishing|defacement|scam|pornografi|other_illegal|safe", "page_type": "operator|doorway_seo|review_affiliate|demo|other", "targets_indonesia": true/false, "confidence": 0.0-1.0, "reason": "maksimal 12 kata tanpa tanda kutip ganda"}
 3. Field reason wajib singkat (maksimal 12 kata) dan DILARANG mengandung tanda kutip ganda (")."""
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -553,6 +579,7 @@ def parse_ai_verdict(raw_text: str) -> AIVerdict:
     default_category = "other_illegal" if is_illegal else "safe"
     raw_category = payload.get("category")
     category = str(raw_category).strip().lower() if raw_category else default_category
+    category = _CATEGORY_ALIASES.get(category, category)
     if not category:
         category = default_category
 
@@ -592,27 +619,23 @@ def decide_status(verdict: AIVerdict) -> str:
     if verdict.page_type in REJECT_PAGE_TYPES:
         return STATUS_REJECTED_AI
 
-    if (
-        verdict.is_illegal
-        and verdict.category == "defacement"
-        and verdict.confidence >= 0.85
-        and verdict.targets_indonesia
-    ):
-        return STATUS_READY_TO_SUBMIT
-
     if verdict.page_type == "doorway_seo":
         if verdict.is_illegal and verdict.targets_indonesia and verdict.confidence >= 0.60:
             return STATUS_NEEDS_REVIEW
         return STATUS_REJECTED_AI
 
-    if (
-        verdict.is_illegal
-        and verdict.confidence >= 0.85
-        and verdict.category in READY_OPERATOR_CATEGORIES
-        and verdict.page_type == "operator"
-        and verdict.targets_indonesia
-    ):
-        return STATUS_READY_TO_SUBMIT
+    if verdict.is_illegal and verdict.confidence >= 0.85:
+        if (
+            verdict.category in READY_OPERATOR_CATEGORIES
+            and verdict.page_type == "operator"
+            and verdict.targets_indonesia
+        ):
+            return STATUS_READY_TO_SUBMIT
+
+        if verdict.category in READY_DIRECT_ILLEGAL_CATEGORIES and (
+            verdict.targets_indonesia or verdict.category in GLOBAL_ILLEGAL_CATEGORIES
+        ):
+            return STATUS_READY_TO_SUBMIT
 
     if verdict.is_illegal and verdict.confidence >= 0.60:
         return STATUS_NEEDS_REVIEW

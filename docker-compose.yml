@@ -27,7 +27,7 @@ services:
     image: ghcr.io/d-rickyy-b/certstream-server-go:latest
     profiles: ["certstream"]
     restart: unless-stopped
-    cpus: 1.5
+    cpus: 2
     mem_limit: 512m
     environment:
       - GOMAXPROCS=2
@@ -42,6 +42,7 @@ services:
   certstream:
     <<: *worker-base
     profiles: ["certstream"]
+    cpus: 1.25
     depends_on:
       - certstream-server
     command: ["python", "-m", "src.workers.certstream"]

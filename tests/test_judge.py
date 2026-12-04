@@ -263,6 +263,30 @@ class TestAIVerdictParsingAndDecision:
         assert legacy.page_type == "other"
         assert legacy.targets_indonesia is False
 
+    @pytest.mark.parametrize(
+        ("raw_category", "expected_category"),
+        [
+            ("porn", "pornografi"),
+            ("pornography", "pornografi"),
+            ("adult", "pornografi"),
+            ("nsfw", "pornografi"),
+            ("bokep", "pornografi"),
+            ("illegal", "other_illegal"),
+            ("ilegal", "other_illegal"),
+            ("lainnya", "other_illegal"),
+            ("malware", "other_illegal"),
+            ("narkoba", "other_illegal"),
+        ],
+    )
+    def test_parse_ai_verdict_normalizes_category_aliases(
+        self,
+        raw_category: str,
+        expected_category: str,
+    ) -> None:
+        raw = f'{{"is_illegal": true, "category": "{raw_category}", "page_type": "other", "targets_indonesia": true, "confidence": 0.92, "reason": "test"}}'
+        verdict = parse_ai_verdict(raw)
+        assert verdict.category == expected_category
+
     def test_parse_json_with_markdown_fence(self) -> None:
         raw = """```json
         {"is_illegal": false, "category": "safe", "confidence": 0.91, "reason": "Portal berita umum"}
@@ -290,9 +314,13 @@ class TestAIVerdictParsingAndDecision:
             (True, "judol", "operator", True, 0.96, STATUS_READY_TO_SUBMIT),
             (True, "pinjol", "operator", True, 0.85, STATUS_READY_TO_SUBMIT),
             (True, "phishing", "operator", True, 0.90, STATUS_READY_TO_SUBMIT),
-            # Defacement tetap eligible masuk READY tanpa wajib page_type='operator'
+            # Kategori ilegal langsung (defacement, scam, pornografi, other_illegal) -> READY
             (True, "defacement", "other", True, 0.92, STATUS_READY_TO_SUBMIT),
-            (True, "defacement", "doorway_seo", True, 0.88, STATUS_READY_TO_SUBMIT),
+            (True, "scam", "other", True, 0.88, STATUS_READY_TO_SUBMIT),
+            (True, "scam", "operator", True, 0.95, STATUS_READY_TO_SUBMIT),
+            (True, "other_illegal", "other", True, 0.88, STATUS_READY_TO_SUBMIT),
+            (True, "pornografi", "other", True, 0.92, STATUS_READY_TO_SUBMIT),
+            (True, "pornografi", "other", False, 0.92, STATUS_READY_TO_SUBMIT),
             # Doorway Indonesia -> NEEDS_REVIEW; doorway asing -> REJECTED_AI
             (True, "judol", "doorway_seo", True, 0.90, STATUS_NEEDS_REVIEW),
             (True, "judol", "doorway_seo", True, 0.65, STATUS_NEEDS_REVIEW),
@@ -300,8 +328,9 @@ class TestAIVerdictParsingAndDecision:
             # Review/afiliasi dan demo/token -> REJECTED_AI walau confidence tinggi
             (True, "judol", "review_affiliate", True, 0.99, STATUS_REJECTED_AI),
             (True, "judol", "demo", True, 0.99, STATUS_REJECTED_AI),
-            # Kategori di luar 4 target atau operator asing -> NEEDS_REVIEW
-            (True, "scam", "operator", True, 0.95, STATUS_NEEDS_REVIEW),
+            # Kategori non-global tanpa target Indonesia -> NEEDS_REVIEW
+            (True, "scam", "other", False, 0.95, STATUS_NEEDS_REVIEW),
+            (True, "other_illegal", "other", False, 0.95, STATUS_NEEDS_REVIEW),
             (True, "judol", "operator", False, 0.95, STATUS_NEEDS_REVIEW),
             # Threshold confidence & safe
             (True, "judol", "operator", True, 0.84, STATUS_NEEDS_REVIEW),
@@ -339,6 +368,8 @@ class TestAIVerdictParsingAndDecision:
         assert "page_type" in lowered
         assert "targets_indonesia" in lowered
         assert "defacement" in lowered
+        assert "pornografi" in lowered
+        assert "other_illegal" in lowered
 
     @pytest.mark.asyncio
     async def test_classify_retries_empty_and_broken_json(self, monkeypatch: pytest.MonkeyPatch) -> None:
